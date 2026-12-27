@@ -2,7 +2,15 @@
 
 Rust와 Iced로 만든 **Windows 데스크톱 앱**입니다. React, HTML, WebView, Electron 또는 별도 웹 서버를 사용하지 않습니다. Iced의 `tiny-skia` 렌더러로 화면을 그립니다.
 
-## 실행
+## 설치해서 사용하기
+
+[Windows 설치 파일 다운로드](https://raw.githubusercontent.com/gyu951124-git/Redis-manager/main/downloads/RedisManager-0.1.0-setup-x64.exe)
+
+내려받은 `RedisManager-0.1.0-setup-x64.exe`를 더블클릭하고 한국어 설치 안내를 따라가세요. 설치 후 시작 메뉴의 **Redis Manager** 또는 바탕 화면 아이콘에서 실행합니다. PowerShell이나 Rust 개발 도구는 필요하지 않습니다.
+
+현재 사용자 계정에 설치하며 기본 경로는 `%LOCALAPPDATA%\Programs\Redis Manager`입니다. Windows 설정의 **앱 > 설치된 앱**에서 제거할 수 있습니다. 제거 후에도 사용자가 저장한 연결 설정과 자격 증명은 유지됩니다.
+
+## 개발용 실행
 
 이 작업 폴더에서:
 
@@ -23,6 +31,14 @@ Rust와 Iced로 만든 **Windows 데스크톱 앱**입니다. React, HTML, WebVi
 앱 아이콘은 실행 파일에 내장되며, 창·작업 표시줄·앱 상단에도 동일한 디자인을 사용합니다. `assets/redis-manager.svg`가 원본이며 `build.rs`가 16~256px 크기의 ICO와 창 아이콘을 생성합니다. PNG·ICO 미리보기도 `assets`에 있습니다.
 
 프로젝트의 `.tools`에 준비된 Rust/GNU 도구를 `dev.ps1`이 자동으로 사용합니다. 다른 개발 PC에서는 Rust stable과 Windows C++ 빌드 도구(MSVC)를 설치한 뒤 일반 `cargo run`도 사용할 수 있습니다. 개발 도구는 실행 파일을 사용하는 PC에는 필요하지 않습니다.
+
+설치 파일을 다시 만들 때는 NSIS 3을 설치한 개발 환경에서 실행합니다.
+
+```powershell
+.\package.ps1
+```
+
+최적화된 실행 파일을 빌드한 뒤 한국어 설치 파일을 `dist`에 생성합니다. 이미 release 빌드가 있으면 `.\package.ps1 -SkipBuild`로 패키징할 수 있습니다.
 
 ## 기능
 
@@ -103,6 +119,7 @@ Hash/List/Set/Sorted Set은 편집 가능한 범위 내의 **전체 컬렉션을
 
 - `src/main.rs`: 네이티브 창과 실행 설정
 - `build.rs`, `assets/redis-manager.svg`: 앱 아이콘 생성과 Windows 실행 파일 리소스
+- `package.ps1`, `installer/redis-manager.nsi`: Windows 설치 파일 생성
 - `src/app.rs`: 화면 상태, 탭·대화상자·비동기 작업·단축키
 - `src/ui.rs`, `src/style.rs`: 화면 구성, 색상, 아이콘
 - `src/backend.rs`: Redis 연결, 검색·조회·저장, 데모 데이터, 통합 테스트
