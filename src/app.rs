@@ -20,6 +20,67 @@ pub enum Pane {
     Editor,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_profiles_and_stale_edit_actions_cannot_enable_writes() {
+        let (mut app, _) = App::new();
+        assert!(app.read_only);
+        // Defense against a stale state from the former editable application.
+        app.read_only = false;
+        assert!(!app.can_edit());
+        for message in [
+            Message::OpenNewKey,
+            Message::Save,
+            Message::Delete,
+            Message::ApplyTtl,
+            Message::StreamAdd,
+        ] {
+            let _ = app.update(message);
+            assert!(app.modal.is_none());
+            assert!(!app.working);
+        }
+    }
+
+    #[test]
+    fn deleting_a_saved_connection_can_be_cancelled() {
+        let (mut app, _) = App::new();
+        let profile = Profile {
+            id: "cancel-test".into(),
+            name: "테스트".into(),
+            host: "localhost".into(),
+            port: 6379,
+            username: String::new(),
+            db: 0,
+            remember_password: false,
+            read_only: true,
+        };
+        app.settings.upsert(profile);
+        let _ = app.update(Message::RequestDeleteConnection("cancel-test".into()));
+        assert!(matches!(app.modal, Some(Modal::DeleteConnection(_))));
+        let _ = app.update(Message::ModalClose);
+        assert!(app.modal.is_none());
+        assert!(app.settings.profiles.iter().any(|p| p.id == "cancel-test"));
+    }
+
+    #[test]
+    fn leaving_a_connection_clears_queries_and_ignores_pending_results() {
+        let (mut app, _) = App::new();
+        app.console_input = "GET previous:key".into();
+        app.console_output = "previous value".into();
+        app.recent.push_back("previous:key".into());
+        let scan_id = app.scan_id;
+        let load_id = app.load_id;
+        app.reset_workspace();
+        assert!(app.tabs.is_empty() && app.recent.is_empty());
+        assert!(app.console_input.is_empty());
+        assert!(!app.console_output.contains("previous"));
+        assert!(app.scan_id > scan_id && app.load_id > load_id);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
     All,
@@ -129,7 +190,6 @@ pub struct ConnectionDraft {
     pub password: String,
     pub db: String,
     pub remember: bool,
-    pub read_only: bool,
 }
 impl ConnectionDraft {
     pub fn profile(&self) -> Result<Profile, String> {
@@ -147,7 +207,7 @@ impl ConnectionDraft {
                 .parse()
                 .map_err(|_| "DB 번호는 0 이상의 정수여야 합니다.")?,
             remember_password: self.remember,
-            read_only: self.read_only,
+            read_only: true,
         };
         profile.validate()?;
         Ok(profile)
@@ -169,6 +229,7 @@ pub struct CollectionDraft {
 
 pub enum Modal {
     Connection(ConnectionDraft),
+    DeleteConnection(Profile),
     NewKey(NewKeyDraft),
     ConfirmSave,
     DeleteKey,
@@ -223,8 +284,6 @@ pub enum Message {
     RemoveItem(String),
     FormatJson,
     Revert,
-    Undo,
-    Redo,
     RequestSave,
     Save,
     Written(Result<Snapshot, String>),
@@ -234,13 +293,13 @@ pub enum Message {
     OpenConnection(Option<Profile>),
     ConnectionInput(ConnectionField, String),
     Remember(bool),
-    ConnectionReadOnly(bool),
+    RequestDeleteConnection(String),
+    DeleteConnection,
     SubmitConnection(bool),
     Connected(u64, Profile, bool, Result<Backend, String>),
     UseDemo,
     ConnectSaved(Profile),
     Db(u32),
-    ReadOnly(bool),
     OpenNewKey,
     NewKeyName(String),
     NewKeyKind(Kind),
@@ -331,7 +390,7 @@ impl App {
             settings,
             backend: Backend::demo(),
             profile: None,
-            read_only: false,
+            read_only: true,
             db: 0,
             query: "user:*".into(),
             filter: Filter::All,
@@ -387,13 +446,8 @@ impl App {
                         && let iced::keyboard::Key::Character(c) = key.as_ref()
                     {
                         return match c.to_ascii_lowercase().as_str() {
-                            "s" => Some(Message::RequestSave),
                             "f" => Some(Message::FocusValueFind),
                             "l" => Some(Message::FocusQuery),
-                            "n" => Some(Message::OpenNewKey),
-                            "z" if modifiers.shift() => Some(Message::Redo),
-                            "z" => Some(Message::Undo),
-                            "y" => Some(Message::Redo),
                             _ => None,
                         };
                     }
@@ -438,18 +492,17 @@ impl App {
             })
     }
     pub fn can_edit(&self) -> bool {
-        !self.read_only && !self.working && self.tab().is_some_and(|t| t.snapshot.editable())
+        false
     }
     fn notify(&mut self, text: impl Into<String>, is_error: bool) {
         self.notice = Some((text.into(), is_error, Instant::now()));
     }
     fn writable(&mut self) -> bool {
-        if self.read_only {
-            self.notify("읽기 전용 연결입니다.", true);
-            false
-        } else {
-            !self.working
-        }
+        self.notify(
+            "이 앱은 조회 전용입니다. 데이터와 TTL을 변경할 수 없습니다.",
+            true,
+        );
+        false
     }
     fn error(&mut self, error: String) {
         if self.modal.is_some() {
@@ -539,7 +592,7 @@ impl App {
             Navigation::Demo => {
                 self.backend = Backend::demo();
                 self.profile = None;
-                self.read_only = false;
+                self.read_only = true;
                 self.db = 0;
                 self.reset_workspace();
                 self.query = "user:*".into();
@@ -614,6 +667,7 @@ impl App {
         self.filter = Filter::All;
         self.find.clear();
         self.find_message.clear();
+        self.console_input.clear();
         self.console_output = "명령어를 입력하세요. 예: PING".into();
     }
     fn show_connection(&mut self, profile: Option<Profile>, password: String) {
@@ -627,7 +681,6 @@ impl App {
                 password,
                 db: p.db.to_string(),
                 remember: p.remember_password,
-                read_only: p.read_only,
             }
         } else {
             ConnectionDraft {
@@ -645,7 +698,6 @@ impl App {
                 password: String::new(),
                 db: "0".into(),
                 remember: false,
-                read_only: false,
             }
         };
         self.show_modal(Modal::Connection(draft));
@@ -673,7 +725,7 @@ impl App {
                         username: String::new(),
                         db: 0,
                         remember_password: false,
-                        read_only: false,
+                        read_only: true,
                     },
                     test_only,
                     Err(error),
@@ -944,23 +996,6 @@ impl App {
                     }
                 }
             }
-            Message::Undo | Message::Redo => {
-                if self.modal.is_some() || !self.can_edit() {
-                    return Task::none();
-                }
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    let (from, to) = if matches!(message, Message::Undo) {
-                        (&mut tab.undo, &mut tab.redo)
-                    } else {
-                        (&mut tab.redo, &mut tab.undo)
-                    };
-                    if let Some(value) = from.pop_back() {
-                        to.push_back(tab.content.text());
-                        tab.content = text_editor::Content::with_text(&value);
-                        tab.last_history = Instant::now() - Duration::from_secs(1);
-                    }
-                }
-            }
             Message::Revert => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     let baseline = tab.baseline.clone();
@@ -1095,9 +1130,46 @@ impl App {
                     draft.remember = value;
                 }
             }
-            Message::ConnectionReadOnly(value) => {
-                if let Some(Modal::Connection(draft)) = &mut self.modal {
-                    draft.read_only = value;
+            Message::RequestDeleteConnection(id) => {
+                if self.working || self.connecting || self.console_working {
+                    return Task::none();
+                }
+                if let Some(profile) = self.settings.profiles.iter().find(|p| p.id == id).cloned() {
+                    self.show_modal(Modal::DeleteConnection(profile));
+                }
+            }
+            Message::DeleteConnection => {
+                if self.working || self.connecting || self.console_working {
+                    return Task::none();
+                }
+                let Some(Modal::DeleteConnection(profile)) = &self.modal else {
+                    return Task::none();
+                };
+                let id = profile.id.clone();
+                let mut settings = self.settings.clone();
+                settings.remove_profile(&id);
+                if let Err(error) = settings.save() {
+                    self.modal_error = Some(error);
+                    return Task::none();
+                }
+                self.settings = settings;
+                let password_result = storage::store_password(&id, "", false);
+                let active = self.profile.as_ref().is_some_and(|p| p.id == id);
+                self.modal = None;
+                self.modal_error = None;
+                match password_result {
+                    Ok(()) => self.notify(
+                        "저장된 연결을 삭제했습니다. Redis 데이터는 변경하지 않았습니다.",
+                        false,
+                    ),
+                    Err(error) => self.notify(
+                        format!("연결은 삭제했지만 저장된 비밀번호 정리에 실패했습니다: {error}"),
+                        true,
+                    ),
+                }
+                if active {
+                    self.connect_id += 1;
+                    return self.navigation(Navigation::Demo, true);
                 }
             }
             Message::SubmitConnection(test_only) => {
@@ -1140,7 +1212,7 @@ impl App {
                             self.modal_error = Some(error);
                             return Task::none();
                         }
-                        self.read_only = profile.read_only;
+                        self.read_only = true;
                         self.db = profile.db;
                         self.backend = backend;
                         self.settings.upsert(profile.clone());
@@ -1164,19 +1236,6 @@ impl App {
             Message::Db(db) => {
                 if db != self.db {
                     return self.navigation(Navigation::Db(db), false);
-                }
-            }
-            Message::ReadOnly(value) => {
-                if self.working {
-                    return Task::none();
-                }
-                self.read_only = value;
-                if let Some(profile) = &mut self.profile {
-                    profile.read_only = value;
-                    self.settings.upsert(profile.clone());
-                    if let Err(error) = self.settings.save() {
-                        self.notify(error, true);
-                    }
                 }
             }
             Message::OpenNewKey => {

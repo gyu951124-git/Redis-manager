@@ -7,7 +7,7 @@ use iced::{
     Alignment, Border, Color, Element, Fill, Font, Length,
     widget::{
         self, button, checkbox, column, container, opaque, pane_grid, pick_list, responsive, row,
-        rule, scrollable, space, stack, text, text_editor, text_input, toggler, tooltip,
+        rule, scrollable, space, stack, text, text_editor, text_input, tooltip,
     },
 };
 
@@ -180,11 +180,7 @@ fn toolbar(app: &App) -> Element<'_, Message> {
                     background: Some(style::LINE.into()),
                     ..Default::default()
                 }),
-            toggler(app.read_only)
-                .label("읽기 전용")
-                .size(22)
-                .text_size(12)
-                .on_toggle(Message::ReadOnly),
+            text("조회 전용").size(12).color(style::ACCENT),
             icon_button(Icon::Settings, "도움말 · 단축키", Some(Message::Help))
         ]
         .spacing(14)
@@ -268,6 +264,12 @@ fn connections(app: &App) -> Element<'_, Message> {
                 Icon::Edit,
                 "연결 설정",
                 Some(Message::OpenConnection(Some(profile.clone())))
+            ),
+            icon_button(
+                Icon::Trash,
+                "저장된 연결 삭제",
+                (!app.connecting && !app.working && !app.console_working)
+                    .then(|| Message::RequestDeleteConnection(profile.id.clone()))
             ),
         ]
         .spacing(2)
@@ -533,7 +535,11 @@ fn keys(app: &App) -> Element<'_, Message> {
             container(muted(caption)).padding([4, 0]),
             scrollable(items).height(Fill),
             lower,
-            new_key
+            if app.read_only {
+                container(muted("조회 전용 · 데이터를 변경하지 않습니다")).into()
+            } else {
+                Element::from(new_key)
+            }
         ]
         .spacing(12),
     )
@@ -597,13 +603,7 @@ fn editor(app: &App) -> Element<'_, Message> {
                         },
                         20.0
                     ),
-                    muted("키를 열면 자료형에 맞는 화면에서 값을 확인하고 편집할 수 있어요."),
-                    action(
-                        "새 키 만들기",
-                        Icon::Plus,
-                        (!app.read_only).then_some(Message::OpenNewKey),
-                        Button::Secondary
-                    )
+                    muted("키를 열면 자료형에 맞는 화면에서 값을 조회할 수 있습니다."),
                 ]
                 .spacing(20)
                 .align_x(Alignment::Center)
@@ -615,7 +615,7 @@ fn editor(app: &App) -> Element<'_, Message> {
         .into();
     };
     let favorite = app.favorites().contains(&tab.snapshot.key);
-    let heading = row![
+    let mut heading = row![
         strong(clip(&tab.snapshot.key, 64), 22.0),
         badge(tab.snapshot.data.kind()),
         space::horizontal(),
@@ -629,26 +629,32 @@ fn editor(app: &App) -> Element<'_, Message> {
             Some(Message::ToggleFavorite)
         ),
         icon_button(Icon::Copy, "키 이름 복사", Some(Message::CopyKey)),
-        icon_button(
-            Icon::Trash,
-            "키 삭제",
-            (!app.read_only && !app.working && !tab.snapshot.limited && !tab.snapshot.binary)
-                .then_some(Message::RequestDelete)
-        )
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    if !app.read_only {
+        heading = heading.push(icon_button(
+            Icon::Trash,
+            "키 삭제",
+            (!app.read_only && !app.working && !tab.snapshot.limited && !tab.snapshot.binary)
+                .then_some(Message::RequestDelete),
+        ));
+    }
     let meta = container(
         row![
             style::icon(Icon::Clock, style::MUTED, 17.0),
             text(format!("TTL {}", format_ttl(tab.snapshot.ttl_now())))
                 .size(13)
                 .color(style::MUTED),
-            icon_button(
-                Icon::Edit,
-                "TTL 변경",
-                (!app.read_only && !app.working).then_some(Message::OpenTtl)
-            ),
+            if app.read_only {
+                Element::from(space::horizontal().width(0))
+            } else {
+                Element::from(icon_button(
+                    Icon::Edit,
+                    "TTL 변경",
+                    (!app.read_only && !app.working).then_some(Message::OpenTtl),
+                ))
+            },
             text("│").color(style::LINE),
             muted(format!(
                 "표시 크기 {}",
@@ -668,17 +674,9 @@ fn editor(app: &App) -> Element<'_, Message> {
     .style(style::card);
     let is_string = matches!(tab.snapshot.data, Data::String(_) | Data::Unsupported(_));
     let views = if is_string {
-        vec![
-            (ViewMode::Json, "JSON"),
-            (ViewMode::Raw, "원문"),
-            (ViewMode::Diff, "변경 비교"),
-        ]
+        vec![(ViewMode::Json, "JSON"), (ViewMode::Raw, "원문")]
     } else {
-        vec![
-            (ViewMode::Table, "표"),
-            (ViewMode::Json, "JSON"),
-            (ViewMode::Diff, "변경 비교"),
-        ]
+        vec![(ViewMode::Table, "표"), (ViewMode::Json, "JSON")]
     };
     let mut modes = row![].spacing(6);
     for (mode, label) in views {
@@ -691,7 +689,7 @@ fn editor(app: &App) -> Element<'_, Message> {
         );
     }
     modes = modes.push(space::horizontal());
-    if matches!(tab.mode, ViewMode::Json) {
+    if matches!(tab.mode, ViewMode::Json) && !app.read_only {
         modes = modes.push(
             button(text("JSON 정렬").size(11))
                 .padding([7, 10])
@@ -744,7 +742,7 @@ fn editor(app: &App) -> Element<'_, Message> {
     let mut body = column![heading, meta, modes, line(), content, search].spacing(12);
     if tab.snapshot.limited {
         body = body.push(muted(format!(
-            "일부 데이터만 표시합니다 · 전체 {}개/바이트 · 덮어쓰기 비활성화",
+            "일부 데이터만 표시합니다 · 전체 {}개/바이트",
             tab.snapshot.total_items
         )));
     }
@@ -758,32 +756,43 @@ fn editor(app: &App) -> Element<'_, Message> {
     if !app.find_message.is_empty() {
         body = body.push(muted(&app.find_message));
     }
-    let footer = row![
-        muted(if app.working {
-            "서버에 반영하는 중…"
-        } else if matches!(tab.snapshot.data, Data::Stream(_)) {
-            "Stream은 항목 추가·삭제로 편집합니다"
-        } else if app.read_only {
-            "읽기 전용"
-        } else {
-            "기존 만료 시각 유지"
-        }),
-        space::horizontal(),
-        action(
-            "되돌리기",
-            Icon::Undo,
-            (tab.dirty() && !app.working).then_some(Message::Revert),
-            Button::Secondary
-        ),
-        action(
-            "저장  Ctrl+S",
-            Icon::Save,
-            (tab.dirty() && app.can_edit()).then_some(Message::RequestSave),
-            Button::Primary
-        )
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+    let footer: Element<'_, Message> = if app.read_only {
+        row![
+            muted("조회 전용"),
+            space::horizontal(),
+            muted("F5 새로고침 · Ctrl+F 값 검색")
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        row![
+            muted(if app.working {
+                "서버에 반영하는 중…"
+            } else if matches!(tab.snapshot.data, Data::Stream(_)) {
+                "Stream은 항목 추가·삭제로 편집합니다"
+            } else if app.read_only {
+                "읽기 전용"
+            } else {
+                "기존 만료 시각 유지"
+            }),
+            space::horizontal(),
+            action(
+                "되돌리기",
+                Icon::Undo,
+                (tab.dirty() && !app.working).then_some(Message::Revert),
+                Button::Secondary
+            ),
+            action(
+                "저장  Ctrl+S",
+                Icon::Save,
+                (tab.dirty() && app.can_edit()).then_some(Message::RequestSave),
+                Button::Primary
+            )
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+    };
     column![
         tabbar,
         line(),
@@ -879,7 +888,7 @@ fn table_view<'a>(tab: &EditorTab, read_only: bool) -> Element<'a, Message> {
         ]
         .spacing(16)
         .align_y(Alignment::Center);
-        if let Some(id) = id {
+        if let Some(id) = id.filter(|_| !read_only) {
             if matches!(tab.snapshot.data, Data::Stream(_)) {
                 cells = cells.push(icon_button(
                     Icon::Trash,
@@ -931,14 +940,14 @@ fn table_view<'a>(tab: &EditorTab, read_only: bool) -> Element<'a, Message> {
                 (tab.data_page + 1 < pages).then_some(Message::DataPage(1)),
             ));
     }
-    if matches!(tab.snapshot.data, Data::Stream(_)) {
+    if !read_only && matches!(tab.snapshot.data, Data::Stream(_)) {
         controls = controls.push(action(
             "항목 추가",
             Icon::Plus,
             (!read_only).then_some(Message::StreamAdd),
             Button::Secondary,
         ));
-    } else {
+    } else if !read_only {
         controls = controls.push(action(
             "항목 추가",
             Icon::Plus,
@@ -1200,10 +1209,7 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal, viewport: iced::Size) -> Eleme
                     .label("비밀번호를 Windows 자격 증명에 저장")
                     .text_size(12)
                     .on_toggle(Message::Remember),
-                checkbox(draft.read_only)
-                    .label("읽기 전용으로 연결")
-                    .text_size(12)
-                    .on_toggle(Message::ConnectionReadOnly),
+                muted("조회 전용으로 연결합니다. Redis 데이터와 TTL은 변경하지 않습니다."),
             ]
             .spacing(16);
             let buttons = row![
@@ -1229,6 +1235,16 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal, viewport: iced::Size) -> Eleme
             .align_y(Alignment::Center);
             ("Redis 연결".into(), fields.into(), buttons.into())
         }
+        Modal::DeleteConnection(profile) => (
+            "저장된 연결 삭제".into(),
+            column![
+                strong(&profile.name, 17.0),
+                muted(format!("{}:{} / DB {}", profile.host, profile.port, profile.db)),
+                text("이 PC에 저장한 연결 정보, 비밀번호와 이 연결의 즐겨찾기를 삭제합니다.").size(13),
+                muted("Redis 서버의 키와 값은 삭제하지 않습니다. 사용 중인 연결이면 접속을 종료합니다."),
+            ].spacing(14).into(),
+            row![space::horizontal(), action("연결 삭제", Icon::Trash, Some(Message::DeleteConnection), Button::Danger)].into(),
+        ),
         Modal::NewKey(draft) => {
             let body=column![muted(format!("{} / DB {}",app.name(),app.db)),
                 text_input("키 이름 · 예: user:1004",&draft.key).on_input(Message::NewKeyName).padding(11).style(style::input),
@@ -1469,10 +1485,12 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal, viewport: iced::Size) -> Eleme
         ),
         Modal::Help => {
             let body=column![strong("키보드 단축키",15.0),
-                text("Ctrl+L     키 검색으로 이동\nCtrl+F     값 내 검색으로 이동\nCtrl+S     변경 내용 확인 후 저장\nCtrl+N     새 키 만들기\nCtrl+Z     실행 취소\nCtrl+Y     다시 실행\nF5         현재 값 새로고침\nEsc        대화상자 닫기").font(Font::MONOSPACE).size(13).line_height(1.9),
+                text("Ctrl+L     키 검색으로 이동\nCtrl+F     값 내 검색으로 이동\nF5         현재 값 새로고침\nEsc        대화상자 닫기").font(Font::MONOSPACE).size(13).line_height(1.9),
                 line(),muted("키 검색은 user:*, session:?, *cache* 같은 Redis 패턴을 지원합니다."),
                 muted("검색 결과는 최대 5,000개, 컬렉션 미리보기는 최대 500개입니다. 큰 데이터와 바이너리 값은 조회 전용으로 표시합니다."),
-                muted("현재 버전은 단일 Redis 서버에 직접 연결합니다. SSH 터널, TLS, Cluster, Sentinel은 아직 지원하지 않습니다."),
+                muted("현재 버전은 단일 Redis 서버에 직접 연결하는 조회 전용 앱입니다. 콘솔에서도 쓰기 명령을 실행할 수 없습니다."),
+                muted("연결과 즐겨찾기는 이 PC에 저장합니다. 데이터 업로드, 사용 통계 전송, 자동 업데이트 기능은 없습니다."),
+                muted("SSH 터널, TLS, Cluster, Sentinel은 아직 지원하지 않습니다."),
             ].spacing(14);
             (
                 "Redis Manager 도움말".into(),

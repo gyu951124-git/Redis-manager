@@ -262,247 +262,39 @@ impl Backend {
         }
     }
 
-    pub async fn save(&self, original: Snapshot, data: Data) -> Result<Snapshot, String> {
-        if !original.editable() {
-            return Err("일부만 읽은 데이터 또는 바이너리 데이터는 덮어쓸 수 없습니다.".into());
-        }
-        if original.data.kind() != data.kind() {
-            return Err("기존 키와 자료형이 다릅니다.".into());
-        }
-        match self {
-            Self::Demo(values) => {
-                let mut values = values.lock().map_err(error)?;
-                purge_expired(&mut values);
-                let current = values
-                    .get_mut(&original.key)
-                    .ok_or("키가 만료되었습니다. 다시 조회하세요.")?;
-                if !current.data.equivalent(&original.data) {
-                    return Err(conflict());
-                }
-                current.data = data;
-            }
-            Self::Live { client, .. } => {
-                let mut connection = open_connection(client).await?;
-                redis::cmd("WATCH")
-                    .arg(&original.key)
-                    .query_async::<()>(&mut connection)
-                    .await
-                    .map_err(error)?;
-                let current = load_live(&mut connection, &original.key).await?;
-                if current.limited || current.binary || !current.data.equivalent(&original.data) {
-                    return Err(conflict());
-                }
-                let expiration = current.expiration();
-                let mut pipeline = redis::pipe();
-                pipeline.atomic().cmd("DEL").arg(&original.key).ignore();
-                append_write(&mut pipeline, &original.key, &data)?;
-                if let Some(expires) = expiration {
-                    pipeline
-                        .cmd("PEXPIREAT")
-                        .arg(&original.key)
-                        .arg(unix_millis(expires))
-                        .ignore();
-                }
-                let committed: Option<()> = pipeline
-                    .query_async(&mut connection)
-                    .await
-                    .map_err(write_error)?;
-                if committed.is_none() {
-                    return Err(conflict());
-                }
-            }
-        }
-        self.load(original.key).await
+    // This distribution is a viewer. These entry points reject before opening a connection,
+    // even if a stale UI action or an old profile requests a write.
+    pub async fn save(&self, _original: Snapshot, _data: Data) -> Result<Snapshot, String> {
+        Err(read_only_error())
     }
 
     pub async fn create(
         &self,
-        key: String,
-        data: Data,
-        ttl_seconds: Option<u64>,
+        _key: String,
+        _data: Data,
+        _ttl_seconds: Option<u64>,
     ) -> Result<Snapshot, String> {
-        if key.is_empty() {
-            return Err("키 이름을 입력하세요.".into());
-        }
-        match self {
-            Self::Demo(values) => {
-                let mut values = values.lock().map_err(error)?;
-                purge_expired(&mut values);
-                if values.contains_key(&key) {
-                    return Err("같은 이름의 키가 이미 있습니다.".into());
-                }
-                values.insert(
-                    key.clone(),
-                    DemoValue {
-                        data,
-                        expires: ttl_seconds.map(|s| SystemTime::now() + Duration::from_secs(s)),
-                    },
-                );
-            }
-            Self::Live { client, .. } => {
-                let mut connection = open_connection(client).await?;
-                redis::cmd("WATCH")
-                    .arg(&key)
-                    .query_async::<()>(&mut connection)
-                    .await
-                    .map_err(error)?;
-                let exists: bool = redis::cmd("EXISTS")
-                    .arg(&key)
-                    .query_async(&mut connection)
-                    .await
-                    .map_err(error)?;
-                if exists {
-                    return Err("같은 이름의 키가 이미 있습니다.".into());
-                }
-                let mut pipeline = redis::pipe();
-                pipeline.atomic();
-                append_write(&mut pipeline, &key, &data)?;
-                if let Some(seconds) = ttl_seconds {
-                    pipeline.cmd("EXPIRE").arg(&key).arg(seconds).ignore();
-                }
-                let committed: Option<()> = pipeline
-                    .query_async(&mut connection)
-                    .await
-                    .map_err(write_error)?;
-                if committed.is_none() {
-                    return Err(conflict());
-                }
-            }
-        }
-        self.load(key).await
+        Err(read_only_error())
     }
 
-    pub async fn delete(&self, original: Snapshot) -> Result<(), String> {
-        match self {
-            Self::Demo(values) => {
-                let mut values = values.lock().map_err(error)?;
-                purge_expired(&mut values);
-                if let Some(current) = values.get(&original.key)
-                    && !current.data.equivalent(&original.data)
-                {
-                    return Err(conflict());
-                }
-                values.remove(&original.key);
-                Ok(())
-            }
-            Self::Live { client, .. } => {
-                // Refuse to delete a key which changed after it was opened.
-                if original.limited || original.binary {
-                    return Err("일부만 조회된 키는 이 버전에서 삭제할 수 없습니다.".into());
-                }
-                let mut connection = open_connection(client).await?;
-                redis::cmd("WATCH")
-                    .arg(&original.key)
-                    .query_async::<()>(&mut connection)
-                    .await
-                    .map_err(error)?;
-                let current = load_live(&mut connection, &original.key).await?;
-                if !current.data.equivalent(&original.data) {
-                    return Err(conflict());
-                }
-                let committed: Option<(i64,)> = redis::pipe()
-                    .atomic()
-                    .cmd("DEL")
-                    .arg(&original.key)
-                    .query_async(&mut connection)
-                    .await
-                    .map_err(write_error)?;
-                if committed.is_none() {
-                    Err(conflict())
-                } else {
-                    Ok(())
-                }
-            }
-        }
+    pub async fn delete(&self, _original: Snapshot) -> Result<(), String> {
+        Err(read_only_error())
     }
 
-    pub async fn set_ttl(&self, key: String, seconds: Option<u64>) -> Result<Snapshot, String> {
-        match self {
-            Self::Demo(values) => {
-                let mut values = values.lock().map_err(error)?;
-                purge_expired(&mut values);
-                let value = values.get_mut(&key).ok_or("키가 없거나 만료되었습니다.")?;
-                value.expires = seconds.map(|s| SystemTime::now() + Duration::from_secs(s));
-            }
-            Self::Live { connection, .. } => {
-                let mut connection = connection.clone();
-                let mut command = redis::cmd(if seconds.is_some() {
-                    "EXPIRE"
-                } else {
-                    "PERSIST"
-                });
-                command.arg(&key);
-                if let Some(seconds) = seconds {
-                    command.arg(seconds);
-                }
-                command
-                    .query_async::<i64>(&mut connection)
-                    .await
-                    .map_err(write_error)?;
-            }
-        }
-        self.load(key).await
+    pub async fn set_ttl(&self, _key: String, _seconds: Option<u64>) -> Result<Snapshot, String> {
+        Err(read_only_error())
     }
 
     pub async fn stream_add(
         &self,
-        key: String,
-        fields: BTreeMap<String, String>,
+        _key: String,
+        _fields: BTreeMap<String, String>,
     ) -> Result<Snapshot, String> {
-        if fields.is_empty() {
-            return Err("한 개 이상의 필드를 입력하세요.".into());
-        }
-        match self {
-            Self::Demo(values) => {
-                let mut values = values.lock().map_err(error)?;
-                let value = values.get_mut(&key).ok_or("키가 없습니다.")?;
-                let Data::Stream(entries) = &mut value.data else {
-                    return Err("Stream 자료형이 아닙니다.".into());
-                };
-                entries.push(StreamEntry {
-                    id: format!("{}-0", unix_millis(SystemTime::now())),
-                    fields: fields.into_iter().collect(),
-                });
-            }
-            Self::Live { connection, .. } => {
-                let mut connection = connection.clone();
-                let mut command = redis::cmd("XADD");
-                command.arg(&key).arg("NOMKSTREAM").arg("*");
-                for (field, value) in fields {
-                    command.arg(field).arg(value);
-                }
-                let id: Option<String> = command
-                    .query_async(&mut connection)
-                    .await
-                    .map_err(write_error)?;
-                if id.is_none() {
-                    return Err("Stream이 삭제되었습니다. 다시 조회하세요.".into());
-                }
-            }
-        }
-        self.load(key).await
+        Err(read_only_error())
     }
 
-    pub async fn stream_delete(&self, key: String, id: String) -> Result<Snapshot, String> {
-        match self {
-            Self::Demo(values) => {
-                let mut values = values.lock().map_err(error)?;
-                let value = values.get_mut(&key).ok_or("키가 없습니다.")?;
-                let Data::Stream(entries) = &mut value.data else {
-                    return Err("Stream 자료형이 아닙니다.".into());
-                };
-                entries.retain(|entry| entry.id != id);
-            }
-            Self::Live { connection, .. } => {
-                redis::cmd("XDEL")
-                    .arg(&key)
-                    .arg(id)
-                    .query_async::<i64>(&mut connection.clone())
-                    .await
-                    .map_err(write_error)?;
-            }
-        }
-        self.load(key).await
+    pub async fn stream_delete(&self, _key: String, _id: String) -> Result<Snapshot, String> {
+        Err(read_only_error())
     }
 
     pub async fn console(&self, input: String, read_only: bool) -> Result<String, String> {
@@ -521,7 +313,7 @@ impl Backend {
                 let mut connection = open_connection(client).await?;
                 let mut command = redis::cmd(&args[0]);
                 for arg in &args[1..] { command.arg(arg); }
-                let value: redis::Value = command.query_async(&mut connection).await.map_err(write_error)?;
+                let value: redis::Value = command.query_async(&mut connection).await.map_err(error)?;
                 let output = render_value(&value, 0);
                 Ok(if output.len() > MAX_VALUE_BYTES { format!("{}\n… 출력 크기 제한", &output[..output.floor_char_boundary(MAX_VALUE_BYTES)]) } else { output })
             }
@@ -539,16 +331,8 @@ async fn open_connection(client: &redis::Client) -> Result<MultiplexedConnection
         .map_err(error)
 }
 
-fn conflict() -> String {
-    "서버 값이 조회 이후 변경되었습니다. 새로고침한 뒤 다시 편집하세요.".into()
-}
-fn write_error(e: redis::RedisError) -> String {
-    if e.is_io_error() || e.is_timeout() {
-        "연결이 끊겨 작업 결과를 확인하지 못했습니다. 다시 실행하기 전에 서버 값을 새로고침하세요."
-            .into()
-    } else {
-        e.to_string()
-    }
+fn read_only_error() -> String {
+    "이 앱은 조회 전용입니다. 데이터와 TTL을 변경할 수 없습니다.".into()
 }
 
 fn remaining(expiration: Option<SystemTime>) -> i64 {
@@ -763,60 +547,7 @@ async fn load_live(connection: &mut MultiplexedConnection, key: &str) -> Result<
     })
 }
 
-fn append_write(pipeline: &mut redis::Pipeline, key: &str, data: &Data) -> Result<(), String> {
-    match data {
-        Data::String(value) => {
-            pipeline.cmd("SET").arg(key).arg(value).ignore();
-        }
-        Data::Hash(values) => {
-            if values.is_empty() {
-                return Err("빈 Hash는 저장할 수 없습니다.".into());
-            }
-            pipeline.cmd("HSET").arg(key);
-            for (field, value) in values {
-                pipeline.arg(field).arg(value);
-            }
-            pipeline.ignore();
-        }
-        Data::List(values) | Data::Set(values) => {
-            if values.is_empty() {
-                return Err("빈 컬렉션은 저장할 수 없습니다.".into());
-            }
-            pipeline
-                .cmd(if matches!(data, Data::List(_)) {
-                    "RPUSH"
-                } else {
-                    "SADD"
-                })
-                .arg(key)
-                .arg(values)
-                .ignore();
-        }
-        Data::ZSet(values) => {
-            if values.is_empty() {
-                return Err("빈 Sorted Set은 저장할 수 없습니다.".into());
-            }
-            pipeline.cmd("ZADD").arg(key);
-            for value in values {
-                pipeline.arg(&value.score).arg(&value.member);
-            }
-            pipeline.ignore();
-        }
-        Data::Stream(entries) => {
-            for entry in entries {
-                pipeline.cmd("XADD").arg(key).arg(&entry.id);
-                for (field, value) in &entry.fields {
-                    pipeline.arg(field).arg(value);
-                }
-                pipeline.ignore();
-            }
-        }
-        Data::Unsupported(_) => return Err("지원하지 않는 자료형입니다.".into()),
-    }
-    Ok(())
-}
-
-pub fn console_arguments(input: &str, read_only: bool) -> Result<Vec<String>, String> {
+pub fn console_arguments(input: &str, _read_only: bool) -> Result<Vec<String>, String> {
     let mut args =
         shell_words::split(input).map_err(|e| format!("명령어의 따옴표를 확인하세요: {e}"))?;
     if args.is_empty() {
@@ -859,47 +590,10 @@ pub fn console_arguments(input: &str, read_only: bool) -> Result<Vec<String>, St
         "INFO",
         "TIME",
     ];
-    const WRITE: &[&str] = &[
-        "SET",
-        "MSET",
-        "DEL",
-        "UNLINK",
-        "EXPIRE",
-        "PEXPIRE",
-        "EXPIREAT",
-        "PEXPIREAT",
-        "PERSIST",
-        "INCR",
-        "INCRBY",
-        "DECR",
-        "DECRBY",
-        "HSET",
-        "HDEL",
-        "LPUSH",
-        "RPUSH",
-        "LSET",
-        "LPOP",
-        "RPOP",
-        "LREM",
-        "LTRIM",
-        "SADD",
-        "SREM",
-        "ZADD",
-        "ZREM",
-        "ZINCRBY",
-        "XADD",
-        "XDEL",
-    ];
     if READ.contains(&args[0].as_str()) {
         return Ok(args);
     }
-    if WRITE.contains(&args[0].as_str()) {
-        if read_only {
-            return Err("읽기 전용 연결에서는 쓰기 명령을 실행할 수 없습니다.".into());
-        }
-        return Ok(args);
-    }
-    Err("이 콘솔에서는 일반 조회·편집 명령만 지원합니다. 서버 관리·전체 삭제·구독·차단 명령은 지원하지 않습니다.".into())
+    Err(read_only_error())
 }
 
 fn render_value(value: &redis::Value, depth: usize) -> String {
@@ -1004,53 +698,108 @@ mod tests {
         assert!(console_arguments("EVAL 'return 1' 0", false).is_err());
         assert!(console_arguments("GET 'a b'", true).is_ok());
     }
+    async fn assert_writes_blocked(
+        backend: &Backend,
+        snapshot: Snapshot,
+        new_key: &str,
+        stream_key: &str,
+    ) {
+        assert!(
+            backend
+                .save(snapshot.clone(), Data::String("changed".into()))
+                .await
+                .is_err()
+        );
+        assert!(backend.delete(snapshot).await.is_err());
+        assert!(
+            backend
+                .create(new_key.into(), Data::String("new".into()), None)
+                .await
+                .is_err()
+        );
+        assert!(backend.set_ttl(new_key.into(), Some(1)).await.is_err());
+        assert!(backend.set_ttl(new_key.into(), None).await.is_err());
+        assert!(
+            backend
+                .stream_add(
+                    stream_key.into(),
+                    BTreeMap::from([("event".into(), "changed".into())])
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .stream_delete(stream_key.into(), "1-0".into())
+                .await
+                .is_err()
+        );
+        for command in [
+            "SET key value",
+            "GETDEL key",
+            "GETEX key EX 1",
+            "DEL key",
+            "EXPIRE key 1",
+            "PERSIST key",
+            "HSET key f v",
+            "XADD key * f v",
+            "EVAL 'return 1' 0",
+            "MIGRATE host 6379 key 0 100",
+            "CONFIG GET *",
+            "CLIENT LIST",
+            "SORT key STORE dest",
+            "FLUSHDB",
+        ] {
+            assert!(
+                backend.console(command.into(), false).await.is_err(),
+                "accepted {command}"
+            );
+        }
+    }
+
     #[tokio::test]
-    async fn editing_detects_concurrent_changes_and_preserves_expiration() {
+    async fn viewer_rejects_all_mutations_even_with_an_old_writable_flag() {
         let backend = Backend::demo();
         let original = backend.load("user:1001".into()).await.unwrap();
-        let expiration = original.expiration().unwrap();
-        let saved = backend
-            .save(original.clone(), Data::String("edited".into()))
-            .await
-            .unwrap();
-        assert!(
-            saved
-                .expiration()
-                .unwrap()
-                .duration_since(expiration)
-                .unwrap_or_default()
-                < Duration::from_millis(5)
-        );
-        assert!(
-            backend
-                .save(original, Data::String("stale overwrite".into()))
-                .await
-                .is_err()
-        );
+        assert_writes_blocked(&backend, original.clone(), "blocked:new", "events:audit").await;
         assert_eq!(
             backend.load("user:1001".into()).await.unwrap().data,
-            Data::String("edited".into())
+            original.data
+        );
+        assert!(backend.load("blocked:new".into()).await.is_err());
+        assert_eq!(
+            backend
+                .load("events:audit".into())
+                .await
+                .unwrap()
+                .total_items,
+            1
         );
     }
+
     #[tokio::test]
-    async fn expired_keys_and_existing_keys_cannot_be_overwritten_by_create() {
+    async fn demo_filters_and_loads_without_changing_values() {
         let backend = Backend::demo();
+        let page = backend
+            .scan("user:*".into(), 0, Some(Kind::Hash))
+            .await
+            .unwrap();
+        assert_eq!(page.keys.len(), 1);
+        assert_eq!(page.keys[0].key, "user:1003");
+        assert_eq!(backend.console("PING".into(), false).await.unwrap(), "PONG");
         assert!(
             backend
-                .create("user:1001".into(), Data::String("x".into()), None)
+                .console("GET user:1001".into(), false)
                 .await
-                .is_err()
+                .unwrap()
+                .contains("홍길동")
         );
-        backend
-            .create("test:expires".into(), Data::String("x".into()), Some(0))
-            .await
-            .unwrap_err();
-        assert!(backend.load("test:expires".into()).await.is_err());
     }
 
     #[tokio::test]
     #[ignore = "requires a dedicated local Redis; set REDIS_MANAGER_TEST_PORT"]
-    async fn live_redis_round_trip_and_conflict_protection() {
+    async fn live_redis_read_only_viewer() {
+        // Fixture setup/cleanup uses a separate raw test client, never the viewer API.
         let port: u16 = std::env::var("REDIS_MANAGER_TEST_PORT")
             .expect("set REDIS_MANAGER_TEST_PORT")
             .parse()
@@ -1065,127 +814,121 @@ mod tests {
             remember_password: false,
             read_only: false,
         };
-        let backend = Backend::connect(profile, String::new()).await.unwrap();
+        let client = redis::Client::open(("127.0.0.1", port)).unwrap();
+        let mut fixture = client.get_multiplexed_async_connection().await.unwrap();
         let prefix = format!("redis-manager:test:{}", unix_millis(SystemTime::now()));
-        let mut cleanup = Vec::new();
-        for kind in [Kind::String, Kind::Hash, Kind::List, Kind::Set, Kind::ZSet] {
-            let key = format!("{prefix}:{}", kind.label());
-            cleanup.push(key.clone());
-            let data = Data::parse(kind, kind.template()).unwrap();
-            let original = backend
-                .create(key.clone(), data.clone(), Some(60))
-                .await
-                .unwrap();
-            assert!(original.data.equivalent(&data), "round trip for {kind}");
-            assert!(
-                backend
-                    .create(key.clone(), data.clone(), None)
-                    .await
-                    .is_err()
-            );
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            let saved = backend.save(original.clone(), data).await.unwrap();
-            assert!(saved.ttl_now() > 0 && saved.ttl_now() < original.ttl_ms);
-            let diff = unix_millis(saved.expiration().unwrap())
-                - unix_millis(original.expiration().unwrap());
-            assert!(diff.abs() < 100, "expiration drift {diff} ms for {kind}");
-            let scan = backend
-                .scan(format!("{prefix}:*"), 0, Some(kind))
-                .await
-                .unwrap();
-            assert!(scan.keys.iter().any(|entry| entry.key == key));
-        }
-        let key = format!("{prefix}:STRING");
-        let original = backend.load(key.clone()).await.unwrap();
-        let Backend::Live { connection, .. } = &backend else {
-            unreachable!()
-        };
-        let mut direct = connection.clone();
-        redis::cmd("SET")
-            .arg(&key)
-            .arg("external change")
-            .arg("KEEPTTL")
-            .query_async::<()>(&mut direct)
-            .await
-            .unwrap();
-        assert!(
-            backend
-                .save(original.clone(), Data::String("stale overwrite".into()))
-                .await
-                .is_err()
-        );
-        assert!(backend.delete(original).await.is_err());
-        assert_eq!(
-            backend.load(key).await.unwrap().data,
-            Data::String("external change".into())
-        );
-
-        let stream_key = format!("{prefix}:STREAM");
-        cleanup.push(stream_key.clone());
-        let stream = backend
-            .create(
-                stream_key.clone(),
-                Data::Stream(vec![StreamEntry {
-                    id: "*".into(),
-                    fields: vec![("event".into(), "created".into())],
-                }]),
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(stream.total_items, 1);
-        let stream = backend
-            .stream_add(
-                stream_key.clone(),
-                BTreeMap::from([("event".into(), "updated".into())]),
-            )
-            .await
-            .unwrap();
-        assert_eq!(stream.total_items, 2);
-        let Data::Stream(entries) = stream.data else {
-            panic!("stream expected")
-        };
-        let stream = backend
-            .stream_delete(stream_key, entries[0].id.clone())
-            .await
-            .unwrap();
-        assert_eq!(stream.total_items, 1);
-
-        let binary_key = format!("{prefix}:binary");
-        cleanup.push(binary_key.clone());
-        redis::cmd("SET")
-            .arg(&binary_key)
+        let key = |suffix: &str| format!("{prefix}:{suffix}");
+        let kinds = [
+            Kind::String,
+            Kind::Hash,
+            Kind::List,
+            Kind::Set,
+            Kind::ZSet,
+            Kind::Stream,
+        ];
+        let mut setup = redis::pipe();
+        setup
+            .cmd("SET")
+            .arg(key("STRING"))
+            .arg("한글 조회 값")
+            .arg("EX")
+            .arg(60)
+            .ignore()
+            .cmd("HSET")
+            .arg(key("HASH"))
+            .arg("name")
+            .arg("hong")
+            .ignore()
+            .cmd("RPUSH")
+            .arg(key("LIST"))
+            .arg("first")
+            .arg("second")
+            .ignore()
+            .cmd("SADD")
+            .arg(key("SET"))
+            .arg("admin")
+            .arg("user")
+            .ignore()
+            .cmd("ZADD")
+            .arg(key("ZSET"))
+            .arg(100)
+            .arg("alice")
+            .ignore()
+            .cmd("XADD")
+            .arg(key("STREAM"))
+            .arg("1-0")
+            .arg("event")
+            .arg("created")
+            .ignore()
+            .cmd("SET")
+            .arg(key("binary"))
             .arg(&[0xffu8, 0x00, 0xfe][..])
-            .query_async::<()>(&mut direct)
-            .await
-            .unwrap();
-        let binary = backend.load(binary_key).await.unwrap();
-        assert!(binary.binary);
-        assert!(!binary.editable());
-        let big_key = format!("{prefix}:big");
-        cleanup.push(big_key.clone());
-        redis::cmd("SET")
-            .arg(&big_key)
+            .ignore()
+            .cmd("SET")
+            .arg(key("big"))
             .arg(vec![b'x'; MAX_VALUE_BYTES + 256])
-            .query_async::<()>(&mut direct)
+            .ignore();
+        setup.query_async::<()>(&mut fixture).await.unwrap();
+        let backend = Backend::connect(profile, String::new()).await.unwrap();
+        for kind in kinds {
+            let snapshot = backend.load(key(kind.label())).await.unwrap();
+            assert_eq!(snapshot.data.kind(), kind);
+            let mut cursor = 0;
+            let mut found = false;
+            loop {
+                let page = backend
+                    .scan(format!("{prefix}:*"), cursor, Some(kind))
+                    .await
+                    .unwrap();
+                found |= page.keys.iter().any(|entry| entry.key == key(kind.label()));
+                cursor = page.cursor;
+                if cursor == 0 {
+                    break;
+                }
+            }
+            assert!(found, "missing {kind}");
+        }
+        let original = backend.load(key("STRING")).await.unwrap();
+        assert_writes_blocked(&backend, original.clone(), &key("new"), &key("STREAM")).await;
+        assert!(backend.set_ttl(key("STRING"), None).await.is_err());
+        assert_eq!(
+            backend.load(key("STRING")).await.unwrap().data,
+            original.data
+        );
+        let ttl: i64 = redis::cmd("PTTL")
+            .arg(key("STRING"))
+            .query_async(&mut fixture)
             .await
             .unwrap();
-        let big = backend.load(big_key).await.unwrap();
-        assert!(big.limited);
-        assert!(!big.editable());
+        assert!(ttl > 0 && ttl <= 60_000);
+        let exists: bool = redis::cmd("EXISTS")
+            .arg(key("new"))
+            .query_async(&mut fixture)
+            .await
+            .unwrap();
+        assert!(!exists);
+        assert_eq!(backend.load(key("STREAM")).await.unwrap().total_items, 1);
+        let binary = backend.load(key("binary")).await.unwrap();
+        assert!(binary.binary && !binary.editable());
+        let big = backend.load(key("big")).await.unwrap();
+        assert!(big.limited && !big.editable());
+        assert_eq!(backend.console("PING".into(), false).await.unwrap(), "PONG");
         assert!(
             backend
-                .console("SET forbidden value".into(), true)
+                .console(format!("GET {}", key("STRING")), false)
                 .await
-                .is_err()
+                .unwrap()
+                .contains("한글 조회 값")
         );
-        assert_eq!(backend.console("PING".into(), true).await.unwrap(), "PONG");
-        for key in cleanup {
-            redis::cmd("DEL")
-                .arg(key)
-                .query_async::<i64>(&mut direct)
-                .await
-                .unwrap();
-        }
+        let cleanup: Vec<_> = kinds
+            .iter()
+            .map(|kind| key(kind.label()))
+            .chain([key("binary"), key("big")])
+            .collect();
+        redis::cmd("DEL")
+            .arg(cleanup)
+            .query_async::<i64>(&mut fixture)
+            .await
+            .unwrap();
     }
 }

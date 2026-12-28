@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, SystemTime};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::SystemTime;
 
 pub const MAX_ITEMS: usize = 500;
 pub const MAX_VALUE_BYTES: usize = 2 * 1024 * 1024;
@@ -154,6 +156,7 @@ impl Data {
             Self::Stream(v) => v.len(),
         }
     }
+    #[cfg(test)]
     pub fn normalize(&mut self) {
         match self {
             Self::Set(v) => {
@@ -250,6 +253,7 @@ impl Data {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn equivalent(&self, other: &Self) -> bool {
         let mut a = self.clone();
         let mut b = other.clone();
@@ -341,6 +345,7 @@ impl Snapshot {
             (self.ttl_ms - self.loaded_at.elapsed().unwrap_or_default().as_millis() as i64).max(0)
         }
     }
+    #[cfg(test)]
     pub fn expiration(&self) -> Option<SystemTime> {
         (self.ttl_ms >= 0).then(|| self.loaded_at + Duration::from_millis(self.ttl_ms as u64))
     }
@@ -383,6 +388,7 @@ pub fn format_bytes(bytes: usize) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn unix_millis(time: SystemTime) -> i64 {
     time.duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()

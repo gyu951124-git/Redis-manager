@@ -27,7 +27,7 @@ if ($Release -and $Action -in @('run', 'build', 'test')) { $cargoArguments += '-
 if ($Action -eq 'clippy') { $cargoArguments += @('--all-targets', '--', '-D', 'warnings') }
 if ($Action -eq 'test' -and $Live) {
     $env:REDIS_MANAGER_TEST_PORT = $RedisTestPort.ToString()
-    $cargoArguments += @('live_redis_round_trip_and_conflict_protection', '--', '--ignored', '--nocapture')
+    $cargoArguments += @('live_redis_read_only_viewer', '--', '--ignored', '--nocapture')
 }
 & $cargoCommand @cargoArguments
 exit $LASTEXITCODE
