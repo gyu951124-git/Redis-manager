@@ -148,13 +148,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn toolbar(app: &App) -> Element<'_, Message> {
-    let state = if app.backend.is_demo() {
-        "샘플 데이터"
+    let state = if !app.backend.is_connected() {
+        "연결 안 됨"
     } else {
         "연결됨"
     };
-    let color = if app.backend.is_demo() {
-        style::AMBER
+    let color = if !app.backend.is_connected() {
+        style::MUTED
     } else {
         style::ACCENT
     };
@@ -168,9 +168,13 @@ fn toolbar(app: &App) -> Element<'_, Message> {
             strong("Redis Manager", 16.0),
             text("/ ").color(style::LINE),
             strong(app.name(), 14.0),
-            text(format!("/ DB {}", app.db))
-                .size(14)
-                .color(style::MUTED),
+            text(if app.profile.is_some() {
+                format!("/ DB {}", app.db)
+            } else {
+                String::new()
+            })
+            .size(14)
+            .color(style::MUTED),
             space::horizontal(),
             text("●").size(11).color(color),
             text(state).size(12).color(style::MUTED),
@@ -205,31 +209,6 @@ fn connections(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
     ]
     .spacing(8);
-    let demo = row![
-        style::icon(Icon::ChevronDown, style::MUTED, 14.0),
-        text("●").size(11).color(style::AMBER),
-        text("데모 서버").size(14),
-        space::horizontal(),
-        muted("DEMO")
-    ]
-    .spacing(9)
-    .align_y(Alignment::Center);
-    servers = servers.push(
-        button(demo)
-            .width(Fill)
-            .padding([11, 10])
-            .on_press_maybe((!app.working).then_some(Message::UseDemo))
-            .style(move |_, status| {
-                style::button(
-                    if app.backend.is_demo() {
-                        Button::Selected
-                    } else {
-                        Button::Ghost
-                    },
-                    status,
-                )
-            }),
-    );
     for profile in &app.settings.profiles {
         let selected = app.profile.as_ref().is_some_and(|p| p.id == profile.id);
         let profile_row = row![
@@ -295,17 +274,6 @@ fn connections(app: &App) -> Element<'_, Message> {
             )
             .padding([4, 12]),
         );
-    } else {
-        servers = servers.push(
-            container(
-                row![
-                    style::icon(Icon::Database, style::ACCENT, 17.0),
-                    text("DB 0").size(13)
-                ]
-                .spacing(10),
-            )
-            .padding([6, 34]),
-        );
     }
     if app.settings.profiles.is_empty() {
         servers =
@@ -314,7 +282,13 @@ fn connections(app: &App) -> Element<'_, Message> {
     let mut saved = column![
         row![
             style::icon(Icon::Star, style::MUTED, 17.0),
-            strong("즐겨찾기", 13.0)
+            strong("즐겨찾기", 13.0),
+            space::horizontal(),
+            icon_button(
+                Icon::Trash,
+                "현재 DB의 즐겨찾기 기록 모두 지우기",
+                (!app.favorites().is_empty()).then(|| Message::ClearFavorites(app.scope()))
+            )
         ]
         .spacing(10)
         .align_y(Alignment::Center)
@@ -322,23 +296,37 @@ fn connections(app: &App) -> Element<'_, Message> {
     .spacing(6);
     for key in app.favorites().into_iter().take(10) {
         saved = saved.push(
-            button(
-                row![
-                    style::icon(Icon::Key, style::MUTED, 16.0),
-                    text(clip(&key, 23)).size(12)
-                ]
-                .spacing(10),
-            )
-            .width(Fill)
-            .padding([8, 10])
-            .on_press(Message::OpenKey(key))
-            .style(|_, s| style::button(Button::Ghost, s)),
+            row![
+                button(
+                    row![
+                        style::icon(Icon::Key, style::MUTED, 16.0),
+                        text(clip(&key, 23)).size(12)
+                    ]
+                    .spacing(10),
+                )
+                .width(Fill)
+                .padding([8, 10])
+                .on_press(Message::OpenKey(key.clone()))
+                .style(|_, s| style::button(Button::Ghost, s)),
+                icon_button(
+                    Icon::Close,
+                    "즐겨찾기 기록에서 제거",
+                    Some(Message::RemoveFavorite(app.scope(), key))
+                )
+            ]
+            .align_y(Alignment::Center),
         );
     }
     let mut recent = column![
         row![
             style::icon(Icon::Clock, style::MUTED, 17.0),
-            strong("최근 키", 13.0)
+            strong("최근 키", 13.0),
+            space::horizontal(),
+            icon_button(
+                Icon::Trash,
+                "최근 키 기록 모두 지우기",
+                (!app.recent.is_empty()).then_some(Message::ClearRecent)
+            )
         ]
         .spacing(10)
         .align_y(Alignment::Center)
@@ -346,17 +334,25 @@ fn connections(app: &App) -> Element<'_, Message> {
     .spacing(6);
     for key in &app.recent {
         recent = recent.push(
-            button(
-                row![
-                    style::icon(Icon::Key, style::MUTED, 16.0),
-                    text(clip(key, 23)).size(12)
-                ]
-                .spacing(10),
-            )
-            .width(Fill)
-            .padding([8, 10])
-            .on_press(Message::OpenKey(key.clone()))
-            .style(|_, s| style::button(Button::Ghost, s)),
+            row![
+                button(
+                    row![
+                        style::icon(Icon::Key, style::MUTED, 16.0),
+                        text(clip(key, 23)).size(12)
+                    ]
+                    .spacing(10),
+                )
+                .width(Fill)
+                .padding([8, 10])
+                .on_press(Message::OpenKey(key.clone()))
+                .style(|_, s| style::button(Button::Ghost, s)),
+                icon_button(
+                    Icon::Close,
+                    "최근 키 기록에서 제거",
+                    Some(Message::RemoveRecent(key.clone()))
+                )
+            ]
+            .align_y(Alignment::Center),
         );
     }
     let body = column![servers, line(), saved, line(), recent].spacing(20);
@@ -381,6 +377,22 @@ fn connections(app: &App) -> Element<'_, Message> {
 }
 
 fn keys(app: &App) -> Element<'_, Message> {
+    if !app.backend.is_connected() {
+        return container(
+            column![
+                style::icon(Icon::Search, style::MUTED, 28.0),
+                strong("연결을 선택하세요", 15.0),
+                muted("접속 후 키를 검색할 수 있습니다.")
+            ]
+            .spacing(14)
+            .align_x(Alignment::Center),
+        )
+        .center_x(Fill)
+        .center_y(Fill)
+        .padding(16)
+        .style(style::panel)
+        .into();
+    }
     let search = row![
         style::icon(Icon::Search, style::MUTED, 19.0),
         text_input("키 패턴 검색 · user:*", &app.query)
@@ -598,12 +610,18 @@ fn editor(app: &App) -> Element<'_, Message> {
                     strong(
                         if app.loading_key.is_some() {
                             "값을 불러오고 있습니다"
+                        } else if !app.backend.is_connected() {
+                            "연결을 선택하세요"
                         } else {
                             "키를 선택하세요"
                         },
                         20.0
                     ),
-                    muted("키를 열면 자료형에 맞는 화면에서 값을 조회할 수 있습니다."),
+                    muted(if app.backend.is_connected() {
+                        "키를 열면 자료형에 맞는 화면에서 값을 조회할 수 있습니다."
+                    } else {
+                        "왼쪽에서 연결을 추가하거나 저장된 연결을 선택하세요."
+                    }),
                 ]
                 .spacing(20)
                 .align_x(Alignment::Center)
@@ -1066,7 +1084,8 @@ fn console(app: &App) -> Element<'_, Message> {
                 "실행"
             },
             Icon::Play,
-            (!app.console_working && !app.working).then_some(Message::RunConsole),
+            (app.backend.is_connected() && !app.console_working && !app.working)
+                .then_some(Message::RunConsole),
             Button::Secondary
         )
     ]
@@ -1097,14 +1116,18 @@ fn console(app: &App) -> Element<'_, Message> {
 fn status(app: &App) -> Element<'_, Message> {
     container(
         row![
-            text("●").size(10).color(if app.backend.is_demo() {
-                style::AMBER
+            text("●").size(10).color(if !app.backend.is_connected() {
+                style::MUTED
             } else {
                 style::ACCENT
             }),
             muted(app.name()),
             text("│").color(style::LINE),
-            muted(format!("DB {}", app.db)),
+            muted(if app.profile.is_some() {
+                format!("DB {}", app.db)
+            } else {
+                "미연결".into()
+            }),
             text("│").color(style::LINE),
             muted(if app.read_only {
                 "읽기 전용"
@@ -1112,8 +1135,8 @@ fn status(app: &App) -> Element<'_, Message> {
                 "읽기 · 쓰기"
             }),
             space::horizontal(),
-            muted(if app.backend.is_demo() {
-                "데모 모드 · 실제 Redis 서버에 연결되지 않음"
+            muted(if !app.backend.is_connected() {
+                "Redis 서버에 연결되지 않음"
             } else if app.working {
                 "작업 중…"
             } else {
@@ -1210,6 +1233,7 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal, viewport: iced::Size) -> Eleme
                     .text_size(12)
                     .on_toggle(Message::Remember),
                 muted("조회 전용으로 연결합니다. Redis 데이터와 TTL은 변경하지 않습니다."),
+                muted("‘저장만’은 접속을 시도하지 않고 연결 목록에 등록합니다."),
             ]
             .spacing(16);
             let buttons = row![
@@ -1220,6 +1244,7 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal, viewport: iced::Size) -> Eleme
                     Button::Secondary
                 ),
                 space::horizontal(),
+                action("저장만", Icon::Save, (!app.connecting).then_some(Message::SaveConnection), Button::Secondary),
                 action(
                     if app.connecting {
                         "연결 중…"

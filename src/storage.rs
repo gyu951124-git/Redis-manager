@@ -29,6 +29,7 @@ impl Settings {
                 for profile in &mut settings.profiles {
                     profile.read_only = true;
                 }
+                settings.favorites.remove("demo");
                 Ok(settings)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -57,6 +58,17 @@ impl Settings {
         let prefix = format!("{id}:");
         self.favorites
             .retain(|scope, _| !scope.starts_with(&prefix));
+    }
+    pub fn remove_favorite(&mut self, scope: &str, key: &str) {
+        if let Some(keys) = self.favorites.get_mut(scope) {
+            keys.retain(|value| value != key);
+            if keys.is_empty() {
+                self.favorites.remove(scope);
+            }
+        }
+    }
+    pub fn clear_favorites(&mut self, scope: &str) {
+        self.favorites.remove(scope);
     }
 }
 
@@ -130,5 +142,25 @@ mod tests {
         assert!(!settings.favorites.contains_key("1:3"));
         assert!(settings.favorites.contains_key("10:0"));
         assert!(settings.favorites.contains_key("demo"));
+    }
+
+    #[test]
+    fn clearing_favorite_records_preserves_other_connections_and_databases() {
+        let mut settings = Settings::default();
+        settings
+            .favorites
+            .insert("a:0".into(), vec!["first".into(), "second".into()]);
+        settings
+            .favorites
+            .insert("a:1".into(), vec!["first".into()]);
+        settings
+            .favorites
+            .insert("b:0".into(), vec!["first".into()]);
+        settings.remove_favorite("a:0", "first");
+        assert_eq!(settings.favorites["a:0"], vec!["second"]);
+        settings.clear_favorites("a:0");
+        assert!(!settings.favorites.contains_key("a:0"));
+        assert_eq!(settings.favorites["a:1"], vec!["first"]);
+        assert_eq!(settings.favorites["b:0"], vec!["first"]);
     }
 }

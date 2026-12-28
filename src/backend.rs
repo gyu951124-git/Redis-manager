@@ -1,13 +1,16 @@
 use crate::model::*;
 use redis::{IntoConnectionInfo, aio::MultiplexedConnection};
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone)]
 pub enum Backend {
+    Disconnected,
+    #[cfg(test)]
     Demo(Arc<Mutex<BTreeMap<String, DemoValue>>>),
     Live {
         client: Box<redis::Client>,
@@ -17,15 +20,17 @@ pub enum Backend {
 
 impl std::fmt::Debug for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.is_demo() {
-            "Backend::Demo"
-        } else {
-            "Backend::Live"
+        f.write_str(match self {
+            Self::Disconnected => "Backend::Disconnected",
+            #[cfg(test)]
+            Self::Demo(_) => "Backend::Demo",
+            Self::Live { .. } => "Backend::Live",
         })
     }
 }
 
 #[derive(Debug, Clone)]
+#[cfg(test)]
 pub struct DemoValue {
     data: Data,
     expires: Option<SystemTime>,
@@ -36,6 +41,7 @@ fn error(error: impl std::fmt::Display) -> String {
 }
 
 impl Backend {
+    #[cfg(test)]
     pub fn demo() -> Self {
         let mut values = BTreeMap::new();
         let mut add = |key: &str, data: Data, ttl: Option<u64>| {
@@ -113,8 +119,8 @@ impl Backend {
         Self::Demo(Arc::new(Mutex::new(values)))
     }
 
-    pub fn is_demo(&self) -> bool {
-        matches!(self, Self::Demo(_))
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Live { .. })
     }
 
     pub async fn connect(profile: Profile, password: String) -> Result<Self, String> {
@@ -152,6 +158,8 @@ impl Backend {
         kind: Option<Kind>,
     ) -> Result<ScanPage, String> {
         match self {
+            Self::Disconnected => Err("먼저 Redis 연결을 선택하세요.".into()),
+            #[cfg(test)]
             Self::Demo(values) => {
                 let mut values = values.lock().map_err(error)?;
                 purge_expired(&mut values);
@@ -244,6 +252,8 @@ impl Backend {
 
     pub async fn load(&self, key: String) -> Result<Snapshot, String> {
         match self {
+            Self::Disconnected => Err("먼저 Redis 연결을 선택하세요.".into()),
+            #[cfg(test)]
             Self::Demo(values) => {
                 let mut values = values.lock().map_err(error)?;
                 purge_expired(&mut values);
@@ -300,6 +310,8 @@ impl Backend {
     pub async fn console(&self, input: String, read_only: bool) -> Result<String, String> {
         let args = console_arguments(&input, read_only)?;
         match self {
+            Self::Disconnected => Err("먼저 Redis 연결을 선택하세요.".into()),
+            #[cfg(test)]
             Self::Demo(_) => match args[0].as_str() {
                 "PING" => Ok("PONG".into()),
                 "GET" if args.len() == 2 => match self.load(args[1].clone()).await?.data {
@@ -335,6 +347,7 @@ fn read_only_error() -> String {
     "이 앱은 조회 전용입니다. 데이터와 TTL을 변경할 수 없습니다.".into()
 }
 
+#[cfg(test)]
 fn remaining(expiration: Option<SystemTime>) -> i64 {
     expiration
         .map(|t| {
@@ -344,6 +357,7 @@ fn remaining(expiration: Option<SystemTime>) -> i64 {
         })
         .unwrap_or(-1)
 }
+#[cfg(test)]
 fn purge_expired(values: &mut BTreeMap<String, DemoValue>) {
     values.retain(|_, value| value.expires.is_none_or(|at| at > SystemTime::now()));
 }
@@ -618,6 +632,7 @@ fn render_value(value: &redis::Value, depth: usize) -> String {
 }
 
 // Redis-style glob matching for the local demo (including *, ?, [] and escaping).
+#[cfg(test)]
 fn glob_matches(pattern: &str, value: &str) -> bool {
     fn matches(
         pattern: &[char],
@@ -683,6 +698,13 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn disconnected_backend_cannot_read_or_execute_console_commands() {
+        let backend = Backend::Disconnected;
+        assert!(backend.scan("*".into(), 0, None).await.is_err());
+        assert!(backend.load("key".into()).await.is_err());
+        assert!(backend.console("PING".into(), true).await.is_err());
+    }
     #[test]
     fn demo_search_uses_patterns_not_substring_matching() {
         assert!(glob_matches("user:*", "user:1001"));

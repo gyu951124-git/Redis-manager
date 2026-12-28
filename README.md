@@ -4,11 +4,15 @@ Rust와 Iced로 만든 **Windows 데스크톱 조회 앱**입니다. React, HTML
 
 ## 설치
 
-[Windows 설치 파일 다운로드 · 0.2.0](https://raw.githubusercontent.com/gyu951124-git/Redis-manager/main/downloads/RedisManager-0.2.0-setup-x64.exe)
+[Windows 설치 파일 다운로드 · 0.3.0](https://raw.githubusercontent.com/gyu951124-git/Redis-manager/main/downloads/RedisManager-0.3.0-setup-x64.exe)
 
 앱을 종료한 뒤 설치 파일을 실행하세요. 시작 메뉴와 바탕 화면 아이콘에서 실행하며 PowerShell이나 개발 도구는 필요하지 않습니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\Redis Manager`에 설치합니다. Windows의 설치된 앱 목록에서 제거할 수 있으며 저장한 연결 설정은 유지합니다.
 
 0.2.0부터 사용자 목적에 맞춰 **조회 전용**으로 동작합니다. 기존 연결도 조회 전용으로 열립니다. 데이터 생성·수정·삭제 및 TTL 변경 기능과 쓰기 콘솔 명령은 사용할 수 없습니다. 저장된 연결 옆 휴지통으로 이 PC의 연결 정보와 해당 즐겨찾기·저장된 비밀번호를 삭제할 수 있습니다. Redis 서버의 키·값은 변경하지 않습니다.
+
+0.3.0에서는 데모 서버를 제거했습니다. 시작 시 미연결 빈 화면을 표시하고 자동 접속하지 않습니다. 연결 창의 **저장만**은 서버 접속 없이 목록에 등록하며, **저장하고 연결**은 접속 성공 후 저장합니다. 연결 테스트에 실패해도 저장만 할 수 있습니다.
+
+즐겨찾기와 최근 키는 항목 옆 ×로 개별 제거하거나 제목 옆 휴지통으로 비울 수 있습니다. 즐겨찾기 비우기는 현재 연결·DB의 목록에만 적용합니다. 최근 키는 현재 접속 중의 메모리 기록입니다. 기록 정리는 Redis 키·값·TTL을 변경하지 않습니다.
 
 ## 조회 기능
 
@@ -69,6 +73,8 @@ Rust와 Iced로 만든 **Windows 데스크톱 조회 앱**입니다. React, HTML
 ```powershell
 .\dev.ps1 test -Live -RedisTestPort 6417
 ```
+
+[0.3.0 기록 지우기·접속 전 저장·데모 제거 검증 기록](docs/qa/0.3.0.md)
 
 [0.2.0 조회 전용·연결 삭제 검증 기록](docs/qa/0.2.0.md)
 

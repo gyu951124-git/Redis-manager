@@ -25,6 +25,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_has_no_demo_data_or_network_work() {
+        let (mut app, _) = App::new();
+        assert!(matches!(app.backend, Backend::Disconnected));
+        assert!(app.profile.is_none());
+        assert!(app.tabs.is_empty() && app.keys.is_empty() && app.recent.is_empty());
+        assert!(app.favorites().is_empty());
+        assert!(!app.scanning && !app.connecting && app.loading_key.is_none());
+        let _ = app.update(Message::RunConsole);
+        assert!(!app.console_working);
+    }
+
+    #[test]
+    fn clearing_recent_records_does_not_restore_them_from_a_pending_load() {
+        let (mut app, _) = App::new();
+        app.recent = VecDeque::from(["first".into(), "second".into()]);
+        let _ = app.update(Message::RemoveRecent("first".into()));
+        assert_eq!(app.recent, VecDeque::from([String::from("second")]));
+        let pending_epoch = app.recent_epoch;
+        app.load_id = 42;
+        let _ = app.update(Message::ClearRecent);
+        let snapshot = Snapshot {
+            key: "first".into(),
+            data: Data::String("unchanged".into()),
+            ttl_ms: -1,
+            loaded_at: SystemTime::now(),
+            total_items: 9,
+            limited: false,
+            binary: false,
+        };
+        let _ = app.update(Message::Loaded(42, pending_epoch, Ok(snapshot.clone())));
+        assert!(app.recent.is_empty());
+        assert_eq!(app.tab().unwrap().snapshot.data, snapshot.data);
+    }
+
+    #[test]
+    fn profile_validation_does_not_require_a_reachable_server() {
+        let draft = ConnectionDraft {
+            id: "offline".into(),
+            name: "접속 전 등록".into(),
+            host: "server.invalid".into(),
+            port: "6399".into(),
+            username: String::new(),
+            password: String::new(),
+            db: "3".into(),
+            remember: false,
+        };
+        let profile = draft.profile().unwrap();
+        assert_eq!(profile.host, "server.invalid");
+        assert_eq!(profile.db, 3);
+        assert!(profile.read_only);
+    }
+
+    #[test]
     fn old_profiles_and_stale_edit_actions_cannot_enable_writes() {
         let (mut app, _) = App::new();
         assert!(app.read_only);
@@ -78,6 +131,14 @@ mod tests {
         assert!(app.console_input.is_empty());
         assert!(!app.console_output.contains("previous"));
         assert!(app.scan_id > scan_id && app.load_id > load_id);
+        app.keys.push(KeySummary {
+            key: "previous:key".into(),
+            kind: Kind::String,
+            ttl_ms: -1,
+        });
+        let _ = app.navigation(Navigation::Disconnect, true);
+        assert!(matches!(app.backend, Backend::Disconnected));
+        assert!(app.keys.is_empty() && app.tabs.is_empty() && app.profile.is_none());
     }
 }
 
@@ -243,7 +304,7 @@ pub enum Modal {
 
 #[derive(Debug, Clone)]
 pub enum Navigation {
-    Demo,
+    Disconnect,
     Connect(Profile),
     Db(u32),
     CloseTab(usize),
@@ -271,7 +332,7 @@ pub enum Message {
     Page(i32),
     Scanned(u64, Result<ScanPage, String>),
     OpenKey(String),
-    Loaded(u64, Result<Snapshot, String>),
+    Loaded(u64, u64, Result<Snapshot, String>),
     ActivateTab(usize),
     CloseTab(usize),
     Editor(text_editor::Action),
@@ -290,14 +351,18 @@ pub enum Message {
     CopyKey,
     CopyValue,
     ToggleFavorite,
+    RemoveFavorite(String, String),
+    ClearFavorites(String),
+    RemoveRecent(String),
+    ClearRecent,
     OpenConnection(Option<Profile>),
     ConnectionInput(ConnectionField, String),
     Remember(bool),
     RequestDeleteConnection(String),
     DeleteConnection,
     SubmitConnection(bool),
+    SaveConnection,
     Connected(u64, Profile, bool, Result<Backend, String>),
-    UseDemo,
     ConnectSaved(Profile),
     Db(u32),
     OpenNewKey,
@@ -361,6 +426,7 @@ pub struct App {
     pub modal_error: Option<String>,
     pub notice: Option<(String, bool, Instant)>,
     pub recent: VecDeque<String>,
+    recent_epoch: u64,
     pub console_open: bool,
     pub console_input: String,
     pub console_output: String,
@@ -388,11 +454,11 @@ impl App {
         let mut app = Self {
             panes,
             settings,
-            backend: Backend::demo(),
+            backend: Backend::Disconnected,
             profile: None,
             read_only: true,
             db: 0,
-            query: "user:*".into(),
+            query: "*".into(),
             filter: Filter::All,
             keys: Vec::new(),
             key_page: 0,
@@ -411,9 +477,10 @@ impl App {
             modal_error: None,
             notice: None,
             recent: VecDeque::new(),
+            recent_epoch: 0,
             console_open: false,
             console_input: String::new(),
-            console_output: "명령어를 입력하세요. 예: PING, GET user:1001".into(),
+            console_output: "서버에 연결한 뒤 조회 명령을 실행하세요.".into(),
             console_working: false,
             find: String::new(),
             find_message: String::new(),
@@ -422,9 +489,7 @@ impl App {
         if let Some(error) = load_error {
             app.notify(error, true);
         }
-        let search = app.search(true);
-        let open = app.open_key("user:1001".into());
-        (app, Task::batch([search, open]))
+        (app, Task::none())
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -470,26 +535,23 @@ impl App {
         self.profile
             .as_ref()
             .map(|p| p.name.as_str())
-            .unwrap_or("데모 서버")
+            .unwrap_or("연결 안 됨")
     }
     pub fn scope(&self) -> String {
         self.profile
             .as_ref()
             .map(|p| format!("{}:{}", p.id, self.db))
-            .unwrap_or("demo".into())
+            .unwrap_or("disconnected".into())
     }
     pub fn favorites(&self) -> Vec<String> {
+        if self.profile.is_none() {
+            return Vec::new();
+        }
         self.settings
             .favorites
             .get(&self.scope())
             .cloned()
-            .unwrap_or_else(|| {
-                if self.backend.is_demo() {
-                    vec!["user:1001".into(), "config:app".into()]
-                } else {
-                    Vec::new()
-                }
-            })
+            .unwrap_or_default()
     }
     pub fn can_edit(&self) -> bool {
         false
@@ -516,7 +578,29 @@ impl App {
         self.modal_error = None;
     }
 
+    fn persist_profile(&mut self, profile: Profile, password: Option<&str>) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        settings.upsert(profile.clone());
+        if let Some(password) = password {
+            storage::store_password(&profile.id, password, profile.remember_password)?;
+        }
+        settings.save()?;
+        self.settings = settings;
+        Ok(())
+    }
+
+    fn persist_favorites(&mut self, settings: Settings) {
+        match settings.save() {
+            Ok(()) => self.settings = settings,
+            Err(error) => self.notify(error, true),
+        }
+    }
+
     fn search(&mut self, reset: bool) -> Task<Message> {
+        if !self.backend.is_connected() {
+            self.notify("먼저 Redis 연결을 선택하세요.", true);
+            return Task::none();
+        }
         if reset {
             self.keys.clear();
             self.scan_cursor = 0;
@@ -545,6 +629,10 @@ impl App {
     }
 
     fn open_key(&mut self, key: String) -> Task<Message> {
+        if !self.backend.is_connected() {
+            self.notify("먼저 Redis 연결을 선택하세요.", true);
+            return Task::none();
+        }
         if self.working {
             return Task::none();
         }
@@ -568,10 +656,11 @@ impl App {
         }
         self.load_id += 1;
         let id = self.load_id;
+        let recent_epoch = self.recent_epoch;
         self.loading_key = Some(key.clone());
         let backend = self.backend.clone();
         Task::perform(async move { backend.load(key).await }, move |r| {
-            Message::Loaded(id, r)
+            Message::Loaded(id, recent_epoch, r)
         })
     }
 
@@ -589,16 +678,18 @@ impl App {
             return Task::none();
         }
         match action {
-            Navigation::Demo => {
-                self.backend = Backend::demo();
+            Navigation::Disconnect => {
+                self.backend = Backend::Disconnected;
                 self.profile = None;
                 self.read_only = true;
                 self.db = 0;
                 self.reset_workspace();
-                self.query = "user:*".into();
-                let search = self.search(true);
-                let load = self.open_key("user:1001".into());
-                Task::batch([search, load])
+                self.keys.clear();
+                self.scan_cursor = 0;
+                self.scan_complete = false;
+                self.key_page = 0;
+                self.query = "*".into();
+                Task::none()
             }
             Navigation::Connect(profile) => {
                 let password = if profile.remember_password {
@@ -620,7 +711,7 @@ impl App {
             }
             Navigation::Db(db) => {
                 let Some(mut profile) = self.profile.clone() else {
-                    self.notify("데모 모드는 DB 0을 사용합니다.", false);
+                    self.notify("먼저 Redis 연결을 선택하세요.", false);
                     return Task::none();
                 };
                 let password = match &self.backend {
@@ -664,6 +755,7 @@ impl App {
         self.tabs.clear();
         self.active_tab = 0;
         self.recent.clear();
+        self.recent_epoch += 1;
         self.filter = Filter::All;
         self.find.clear();
         self.find_message.clear();
@@ -812,16 +904,18 @@ impl App {
                 }
             }
             Message::OpenKey(key) => return self.open_key(key),
-            Message::Loaded(id, result) => {
+            Message::Loaded(id, recent_epoch, result) => {
                 if id != self.load_id {
                     return Task::none();
                 }
                 self.loading_key = None;
                 match result {
                     Ok(snapshot) => {
-                        self.recent.retain(|key| key != &snapshot.key);
-                        self.recent.push_front(snapshot.key.clone());
-                        self.recent.truncate(6);
+                        if recent_epoch == self.recent_epoch {
+                            self.recent.retain(|key| key != &snapshot.key);
+                            self.recent.push_front(snapshot.key.clone());
+                            self.recent.truncate(6);
+                        }
                         if let Some(index) = self
                             .tabs
                             .iter()
@@ -1063,14 +1157,7 @@ impl App {
                             self.tabs.push(EditorTab::new(snapshot));
                             self.active_tab = self.tabs.len() - 1;
                         }
-                        self.notify(
-                            if self.backend.is_demo() {
-                                "데모 데이터에 반영했습니다."
-                            } else {
-                                "서버에 반영했습니다."
-                            },
-                            false,
-                        );
+                        self.notify("서버에 반영했습니다.", false);
                     }
                     Err(error) => self.notify(error, true),
                 }
@@ -1094,11 +1181,28 @@ impl App {
                     } else {
                         favorites.push(key);
                     }
-                    self.settings.favorites.insert(self.scope(), favorites);
-                    if let Err(error) = self.settings.save() {
-                        self.notify(error, true);
-                    }
+                    let mut settings = self.settings.clone();
+                    settings.favorites.insert(self.scope(), favorites);
+                    self.persist_favorites(settings);
                 }
+            }
+            Message::RemoveFavorite(scope, key) => {
+                let mut settings = self.settings.clone();
+                settings.remove_favorite(&scope, &key);
+                self.persist_favorites(settings);
+            }
+            Message::ClearFavorites(scope) => {
+                let mut settings = self.settings.clone();
+                settings.clear_favorites(&scope);
+                self.persist_favorites(settings);
+            }
+            Message::RemoveRecent(key) => {
+                self.recent.retain(|value| value != &key);
+                self.recent_epoch += 1;
+            }
+            Message::ClearRecent => {
+                self.recent.clear();
+                self.recent_epoch += 1;
             }
             Message::OpenConnection(profile) => {
                 if self.working || self.connecting {
@@ -1169,7 +1273,29 @@ impl App {
                 }
                 if active {
                     self.connect_id += 1;
-                    return self.navigation(Navigation::Demo, true);
+                    return self.navigation(Navigation::Disconnect, true);
+                }
+            }
+            Message::SaveConnection => {
+                if self.working || self.connecting {
+                    return Task::none();
+                }
+                if let Some(Modal::Connection(draft)) = &self.modal {
+                    let draft = draft.clone();
+                    match draft
+                        .profile()
+                        .and_then(|profile| self.persist_profile(profile, Some(&draft.password)))
+                    {
+                        Ok(()) => {
+                            self.modal = None;
+                            self.modal_error = None;
+                            self.notify(
+                                "연결을 목록에 저장했습니다. 현재 접속은 변경하지 않았습니다.",
+                                false,
+                            );
+                        }
+                        Err(error) => self.modal_error = Some(error),
+                    }
                 }
             }
             Message::SubmitConnection(test_only) => {
@@ -1202,24 +1328,21 @@ impl App {
                                 Some("연결 테스트 성공 · 인증과 DB 접근을 확인했습니다.".into());
                             return Task::none();
                         }
-                        if let Some(Modal::Connection(draft)) = &self.modal
-                            && let Err(error) = storage::store_password(
-                                &profile.id,
-                                &draft.password,
-                                profile.remember_password,
-                            )
+                        let password = if let Some(Modal::Connection(draft)) = &self.modal {
+                            Some(draft.password.clone())
+                        } else {
+                            None
+                        };
+                        if let Err(error) =
+                            self.persist_profile(profile.clone(), password.as_deref())
                         {
-                            self.modal_error = Some(error);
+                            self.error(error);
                             return Task::none();
                         }
                         self.read_only = true;
                         self.db = profile.db;
                         self.backend = backend;
-                        self.settings.upsert(profile.clone());
                         self.profile = Some(profile);
-                        if let Err(error) = self.settings.save() {
-                            self.notify(error, true);
-                        }
                         self.reset_workspace();
                         self.modal = None;
                         self.modal_error = None;
@@ -1229,7 +1352,6 @@ impl App {
                     Err(error) => self.error(error),
                 }
             }
-            Message::UseDemo => return self.navigation(Navigation::Demo, false),
             Message::ConnectSaved(profile) => {
                 return self.navigation(Navigation::Connect(profile), false);
             }
@@ -1387,6 +1509,10 @@ impl App {
             Message::ToggleConsole => self.console_open = !self.console_open,
             Message::ConsoleInput(input) => self.console_input = input,
             Message::RunConsole => {
+                if !self.backend.is_connected() {
+                    self.notify("먼저 Redis 연결을 선택하세요.", true);
+                    return Task::none();
+                }
                 if self.console_working || self.working {
                     return Task::none();
                 }
