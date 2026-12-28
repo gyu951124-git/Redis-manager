@@ -1,5 +1,6 @@
 use crate::{
     backend::Backend,
+    database::DatabaseCatalog,
     model::*,
     storage::{self, Settings},
     ui,
@@ -23,6 +24,50 @@ pub enum Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_metadata_from_old_connections_or_requests_is_ignored() {
+        let (mut app, _) = App::new();
+        app.connect_id = 2;
+        app.databases_id = 10;
+        app.databases_loading = true;
+        let catalog = DatabaseCatalog {
+            total_databases: Some(32),
+            ..Default::default()
+        };
+        let _ = app.update(Message::DatabasesLoaded(1, 10, Ok(catalog.clone())));
+        let _ = app.update(Message::DatabasesLoaded(2, 9, Ok(catalog.clone())));
+        assert!(app.databases.total_databases.is_none() && app.databases_loading);
+        let _ = app.update(Message::DatabasesLoaded(2, 10, Ok(catalog)));
+        assert_eq!(app.databases.total_databases, Some(32));
+        assert!(!app.databases_loading);
+    }
+
+    #[test]
+    fn scanned_keys_use_lexical_name_order_after_type_filtering() {
+        let (mut app, _) = App::new();
+        app.filter = Filter::Type(Kind::Hash);
+        app.scan_id = 7;
+        let page = ScanPage {
+            keys: ["key:2", "key:10", "key:1"]
+                .into_iter()
+                .map(|key| KeySummary {
+                    key: key.into(),
+                    kind: Kind::Hash,
+                    ttl_ms: -1,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let _ = app.update(Message::Scanned(7, Ok(page)));
+        assert_eq!(
+            app.keys
+                .iter()
+                .map(|key| key.key.as_str())
+                .collect::<Vec<_>>(),
+            ["key:1", "key:10", "key:2"]
+        );
+    }
 
     #[test]
     fn startup_has_no_demo_data_or_network_work() {
@@ -366,6 +411,10 @@ pub enum Message {
     ConnectSaved(Profile),
     Db(u32),
     OpenNewKey,
+    RefreshDatabases,
+    DatabasesLoaded(u64, u64, Result<DatabaseCatalog, String>),
+    DbJumpInput(String),
+    GoDb,
     NewKeyName(String),
     NewKeyKind(Kind),
     NewKeyTtl(String),
@@ -407,6 +456,10 @@ pub struct App {
     pub profile: Option<Profile>,
     pub read_only: bool,
     pub db: u32,
+    pub databases: DatabaseCatalog,
+    pub databases_loading: bool,
+    databases_id: u64,
+    pub db_jump: String,
     pub query: String,
     pub filter: Filter,
     pub keys: Vec<KeySummary>,
@@ -458,6 +511,10 @@ impl App {
             profile: None,
             read_only: true,
             db: 0,
+            databases: DatabaseCatalog::default(),
+            databases_loading: false,
+            databases_id: 0,
+            db_jump: "0".into(),
             query: "*".into(),
             filter: Filter::All,
             keys: Vec::new(),
@@ -596,6 +653,23 @@ impl App {
         }
     }
 
+    fn refresh_databases(&mut self) -> Task<Message> {
+        if !self.backend.is_connected() || self.connecting || self.databases_loading {
+            return Task::none();
+        }
+        self.databases_id += 1;
+        self.databases_loading = true;
+        let id = self.databases_id;
+        let connection_id = self.connect_id;
+        let backend = self.backend.clone();
+        let current = self.db;
+        let known_count = self.databases.total_databases;
+        Task::perform(
+            async move { backend.databases(current, known_count).await },
+            move |result| Message::DatabasesLoaded(connection_id, id, result),
+        )
+    }
+
     fn search(&mut self, reset: bool) -> Task<Message> {
         if !self.backend.is_connected() {
             self.notify("먼저 Redis 연결을 선택하세요.", true);
@@ -683,6 +757,8 @@ impl App {
                 self.profile = None;
                 self.read_only = true;
                 self.db = 0;
+                self.databases = DatabaseCatalog::default();
+                self.db_jump = "0".into();
                 self.reset_workspace();
                 self.keys.clear();
                 self.scan_cursor = 0;
@@ -748,6 +824,8 @@ impl App {
     }
 
     fn reset_workspace(&mut self) {
+        self.databases_id += 1;
+        self.databases_loading = false;
         self.scan_id += 1;
         self.load_id += 1;
         self.loading_key = None;
@@ -795,6 +873,8 @@ impl App {
         self.show_modal(Modal::Connection(draft));
     }
     fn connect(&mut self, profile: Profile, password: String, test_only: bool) -> Task<Message> {
+        self.databases_id += 1;
+        self.databases_loading = false;
         self.connecting = true;
         self.modal_error = None;
         self.connect_id += 1;
@@ -848,7 +928,11 @@ impl App {
             }
             Message::DismissNotice => self.notice = None,
             Message::Query(value) => self.query = value,
-            Message::Search => return self.search(true),
+            Message::Search => {
+                let search = self.search(true);
+                let counts = self.refresh_databases();
+                return Task::batch([search, counts]);
+            }
             Message::MoreKeys => {
                 if !self.scanning && !self.scan_complete && self.keys.len() < MAX_KEYS {
                     return self.search(false);
@@ -1339,15 +1423,27 @@ impl App {
                             self.error(error);
                             return Task::none();
                         }
+                        let same_server = self.profile.as_ref().is_some_and(|previous| {
+                            previous.id == profile.id
+                                && previous.host == profile.host
+                                && previous.port == profile.port
+                                && previous.username == profile.username
+                        });
+                        if !same_server {
+                            self.databases = DatabaseCatalog::default();
+                        }
                         self.read_only = true;
                         self.db = profile.db;
+                        self.db_jump = self.db.to_string();
                         self.backend = backend;
                         self.profile = Some(profile);
                         self.reset_workspace();
                         self.modal = None;
                         self.modal_error = None;
                         self.query = "*".into();
-                        return self.search(true);
+                        let search = self.search(true);
+                        let databases = self.refresh_databases();
+                        return Task::batch([search, databases]);
                     }
                     Err(error) => self.error(error),
                 }
@@ -1356,8 +1452,27 @@ impl App {
                 return self.navigation(Navigation::Connect(profile), false);
             }
             Message::Db(db) => {
+                self.db_jump = db.to_string();
                 if db != self.db {
                     return self.navigation(Navigation::Db(db), false);
+                }
+            }
+            Message::DbJumpInput(value) => self.db_jump = value,
+            Message::GoDb => match self.db_jump.trim().parse::<u32>() {
+                Ok(db) => return self.update(Message::Db(db)),
+                Err(_) => self.notify("DB 번호는 0 이상의 정수로 입력하세요.", true),
+            },
+            Message::RefreshDatabases => return self.refresh_databases(),
+            Message::DatabasesLoaded(connection_id, id, result) => {
+                if connection_id != self.connect_id || id != self.databases_id {
+                    return Task::none();
+                }
+                self.databases_loading = false;
+                match result {
+                    Ok(databases) => self.databases = databases,
+                    Err(error) => {
+                        self.databases.notice = Some(format!("DB 목록 갱신 실패: {error}"))
+                    }
                 }
             }
             Message::OpenNewKey => {
@@ -1502,7 +1617,11 @@ impl App {
                     return self.navigation(action, true);
                 }
             }
-            Message::Reload => return self.navigation(Navigation::Reload, false),
+            Message::Reload => {
+                let reload = self.navigation(Navigation::Reload, false);
+                let databases = self.refresh_databases();
+                return Task::batch([reload, databases]);
+            }
             Message::PaneResized(event) => self
                 .panes
                 .resize(event.split, event.ratio.clamp(0.12, 0.88)),

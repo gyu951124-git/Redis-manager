@@ -123,6 +123,17 @@ impl Backend {
         matches!(self, Self::Live { .. })
     }
 
+    pub async fn databases(
+        &self,
+        current: u32,
+        known_count: Option<u32>,
+    ) -> Result<crate::database::DatabaseCatalog, String> {
+        match self {
+            Self::Live { client, .. } => crate::database::query(client, current, known_count).await,
+            _ => Err("먼저 Redis 연결을 선택하세요.".into()),
+        }
+    }
+
     pub async fn connect(profile: Profile, password: String) -> Result<Self, String> {
         profile.validate()?;
         let mut redis_settings = redis::RedisConnectionInfo::default()
@@ -816,6 +827,142 @@ mod tests {
                 .unwrap()
                 .contains("홍길동")
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated local Redis; set REDIS_MANAGER_TEST_PORT"]
+    async fn live_redis_read_only_viewer_database_catalog() {
+        let port: u16 = std::env::var("REDIS_MANAGER_TEST_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let client = redis::Client::open(("127.0.0.1", port)).unwrap();
+        let mut fixture = client.get_multiplexed_async_connection().await.unwrap();
+        let prefix = format!("redis-manager:catalog:{}", unix_millis(SystemTime::now()));
+        let shared = format!("{prefix}:key:1");
+        let second = format!("{prefix}:key:2");
+        let third = format!("{prefix}:key:10");
+        redis::cmd("SELECT")
+            .arg(20)
+            .query_async::<()>(&mut fixture)
+            .await
+            .expect("catalog test requires a dedicated Redis with databases 32");
+        redis::cmd("MSET")
+            .arg(&shared)
+            .arg("DB20")
+            .arg(&second)
+            .arg("two")
+            .arg(&third)
+            .arg("ten")
+            .query_async::<()>(&mut fixture)
+            .await
+            .unwrap();
+        redis::cmd("SELECT")
+            .arg(31)
+            .query_async::<()>(&mut fixture)
+            .await
+            .unwrap();
+        redis::cmd("SET")
+            .arg(&shared)
+            .arg("DB31")
+            .query_async::<()>(&mut fixture)
+            .await
+            .unwrap();
+        let profile = Profile {
+            id: "catalog".into(),
+            name: "Catalog".into(),
+            host: "127.0.0.1".into(),
+            port,
+            username: String::new(),
+            db: 20,
+            remember_password: false,
+            read_only: true,
+        };
+        let backend = Backend::connect(profile.clone(), String::new())
+            .await
+            .unwrap();
+        let catalog = backend.databases(20, None).await.unwrap();
+        assert_eq!(catalog.total_databases, Some(32));
+        assert_eq!(catalog.choices(20).len(), 32);
+        assert_eq!(catalog.choice(20).keys, Some(3));
+        assert_eq!(catalog.choice(31).keys, Some(1));
+        assert_eq!(catalog.choice(19).keys, Some(0));
+        // Probing SELECT must never move the workspace to the final probed DB.
+        assert_eq!(
+            backend.load(shared.clone()).await.unwrap().data,
+            Data::String("DB20".into())
+        );
+        let invalid = Profile {
+            db: 32,
+            ..profile.clone()
+        };
+        assert!(Backend::connect(invalid, String::new()).await.is_err());
+        let cached = backend
+            .databases(20, catalog.total_databases)
+            .await
+            .unwrap();
+        assert_eq!(cached.choice(31).keys, Some(1));
+
+        let username = format!("rm-catalog-{}", unix_millis(SystemTime::now()));
+        let password = format!("temporary-{username}");
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&username)
+            .arg("reset")
+            .arg("on")
+            .arg(format!(">{password}"))
+            .arg("~*")
+            .arg("+ping")
+            .arg("+select")
+            .arg("+dbsize")
+            .query_async::<()>(&mut fixture)
+            .await
+            .unwrap();
+        let limited = Backend::connect(
+            Profile {
+                username: username.clone(),
+                ..profile
+            },
+            password,
+        )
+        .await
+        .unwrap();
+        let partial = limited.databases(20, None).await.unwrap();
+        assert_eq!(partial.total_databases, Some(32));
+        assert_eq!(partial.choice(20).keys, Some(3));
+        assert_eq!(partial.choice(31).keys, None);
+        assert!(!partial.counts_complete && partial.notice.is_some());
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&username)
+            .arg("-select")
+            .query_async::<()>(&mut fixture)
+            .await
+            .unwrap();
+        let current_only = limited.databases(20, None).await;
+        assert!(current_only.is_err()); // Fresh connection cannot select DB20 after SELECT is denied.
+        redis::cmd("ACL")
+            .arg("DELUSER")
+            .arg(&username)
+            .query_async::<u64>(&mut fixture)
+            .await
+            .unwrap();
+
+        redis::cmd("DEL")
+            .arg(&shared)
+            .query_async::<u64>(&mut fixture)
+            .await
+            .unwrap();
+        redis::cmd("SELECT")
+            .arg(20)
+            .query_async::<()>(&mut fixture)
+            .await
+            .unwrap();
+        redis::cmd("DEL")
+            .arg(&[shared, second, third])
+            .query_async::<u64>(&mut fixture)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -169,7 +169,7 @@ fn toolbar(app: &App) -> Element<'_, Message> {
             text("/ ").color(style::LINE),
             strong(app.name(), 14.0),
             text(if app.profile.is_some() {
-                format!("/ DB {}", app.db)
+                format!("/ {}", app.databases.choice(app.db))
             } else {
                 String::new()
             })
@@ -256,24 +256,60 @@ fn connections(app: &App) -> Element<'_, Message> {
         servers = servers.push(profile_row);
     }
     if app.profile.is_some() {
-        let mut databases: Vec<u32> = (0..16).collect();
-        if !databases.contains(&app.db) {
-            databases.push(app.db);
-        }
+        let databases = app.databases.choices(app.db);
         servers = servers.push(
             container(
-                row![
-                    muted("DB"),
-                    pick_list(databases, Some(app.db), Message::Db)
+                column![
+                    row![
+                        pick_list(
+                            databases,
+                            Some(app.databases.choice(app.db)),
+                            |choice: crate::database::DatabaseChoice| Message::Db(choice.index)
+                        )
                         .text_size(12)
                         .padding([7, 10])
-                        .width(Fill)
+                        .width(Fill),
+                        icon_button(
+                            Icon::Refresh,
+                            "DB 목록과 전체 키 개수 새로고침",
+                            (!app.connecting && !app.databases_loading)
+                                .then_some(Message::RefreshDatabases)
+                        )
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                    row![
+                        text_input("DB 번호 직접 입력", &app.db_jump)
+                            .id("db-jump")
+                            .on_input(Message::DbJumpInput)
+                            .on_submit(Message::GoDb)
+                            .padding([7, 9])
+                            .size(12)
+                            .style(style::input)
+                            .width(Fill),
+                        icon_button(
+                            Icon::Play,
+                            "입력한 DB 번호로 이동",
+                            (!app.connecting && !app.working).then_some(Message::GoDb)
+                        )
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                    muted(if app.databases_loading {
+                        "DB 목록 조회 중…".into()
+                    } else if let Some(count) = app.databases.total_databases {
+                        format!("{count}개 DB · 괄호는 전체 키 수")
+                    } else {
+                        "DB 번호로 직접 이동할 수 있습니다".into()
+                    }),
                 ]
-                .spacing(10)
-                .align_y(Alignment::Center),
+                .spacing(6),
             )
-            .padding([4, 12]),
+            .padding([4, 4]),
         );
+        if let Some(notice) = &app.databases.notice {
+            servers = servers.push(text(notice).size(11).color(style::AMBER));
+        }
     }
     if app.settings.profiles.is_empty() {
         servers =
@@ -545,6 +581,7 @@ fn keys(app: &App) -> Element<'_, Message> {
             search,
             filter,
             container(muted(caption)).padding([4, 0]),
+            muted("키 이름 ↑ · 문자열 오름차순"),
             scrollable(items).height(Fill),
             lower,
             if app.read_only {
@@ -1124,7 +1161,7 @@ fn status(app: &App) -> Element<'_, Message> {
             muted(app.name()),
             text("│").color(style::LINE),
             muted(if app.profile.is_some() {
-                format!("DB {}", app.db)
+                app.databases.choice(app.db).to_string()
             } else {
                 "미연결".into()
             }),

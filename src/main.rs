@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod database;
 mod model;
 mod storage;
 mod style;
