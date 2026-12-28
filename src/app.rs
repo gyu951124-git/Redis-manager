@@ -383,19 +383,19 @@ impl App {
                     ..
                 }) = event
                 {
-                    if modifiers.control() {
-                        if let iced::keyboard::Key::Character(c) = key.as_ref() {
-                            return match c.to_ascii_lowercase().as_str() {
-                                "s" => Some(Message::RequestSave),
-                                "f" => Some(Message::FocusValueFind),
-                                "l" => Some(Message::FocusQuery),
-                                "n" => Some(Message::OpenNewKey),
-                                "z" if modifiers.shift() => Some(Message::Redo),
-                                "z" => Some(Message::Undo),
-                                "y" => Some(Message::Redo),
-                                _ => None,
-                            };
-                        }
+                    if modifiers.control()
+                        && let iced::keyboard::Key::Character(c) = key.as_ref()
+                    {
+                        return match c.to_ascii_lowercase().as_str() {
+                            "s" => Some(Message::RequestSave),
+                            "f" => Some(Message::FocusValueFind),
+                            "l" => Some(Message::FocusQuery),
+                            "n" => Some(Message::OpenNewKey),
+                            "z" if modifiers.shift() => Some(Message::Redo),
+                            "z" => Some(Message::Undo),
+                            "y" => Some(Message::Redo),
+                            _ => None,
+                        };
                     }
                     if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::F5) {
                         return Some(Message::Reload);
@@ -798,20 +798,20 @@ impl App {
             Message::CloseTab(index) => return self.navigation(Navigation::CloseTab(index), false),
             Message::Editor(action) => {
                 let can_edit = self.can_edit();
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    if !action.is_edit() || can_edit {
-                        if action.is_edit() {
-                            if tab.content.text().len() > MAX_VALUE_BYTES {
-                                self.notify(
-                                    "편집 크기 제한을 초과했습니다. 되돌리기를 사용하세요.",
-                                    true,
-                                );
-                                return Task::none();
-                            }
-                            tab.record_undo(false);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                    && (!action.is_edit() || can_edit)
+                {
+                    if action.is_edit() {
+                        if tab.content.text().len() > MAX_VALUE_BYTES {
+                            self.notify(
+                                "편집 크기 제한을 초과했습니다. 되돌리기를 사용하세요.",
+                                true,
+                            );
+                            return Task::none();
                         }
-                        tab.content.perform(action);
+                        tab.record_undo(false);
                     }
+                    tab.content.perform(action);
                 }
             }
             Message::Mode(mode) => {
@@ -1020,10 +1020,10 @@ impl App {
                             self.tabs[index] = EditorTab::new(snapshot);
                             self.active_tab = index;
                         } else {
-                            if self.tabs.len() >= 8 {
-                                if let Some(index) = self.tabs.iter().position(|t| !t.dirty()) {
-                                    self.tabs.remove(index);
-                                }
+                            if self.tabs.len() >= 8
+                                && let Some(index) = self.tabs.iter().position(|t| !t.dirty())
+                            {
+                                self.tabs.remove(index);
                             }
                             self.tabs.push(EditorTab::new(snapshot));
                             self.active_tab = self.tabs.len() - 1;

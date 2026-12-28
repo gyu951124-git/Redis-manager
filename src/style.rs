@@ -66,11 +66,8 @@ pub fn modal(_: &Theme) -> container::Style {
             radius: 12.0.into(),
         },
         text_color: Some(TEXT),
-        shadow: iced::Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-            offset: iced::Vector::new(0.0, 12.0),
-            blur_radius: 40.0,
-        },
+        // tiny-skia draws blurred shadows outside the partial-redraw clip.
+        // Keep this surface shadow-free so focus/cursor repaints stay local.
         ..Default::default()
     }
 }

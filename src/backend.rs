@@ -10,7 +10,7 @@ use std::{
 pub enum Backend {
     Demo(Arc<Mutex<BTreeMap<String, DemoValue>>>),
     Live {
-        client: redis::Client,
+        client: Box<redis::Client>,
         connection: MultiplexedConnection,
     },
 }
@@ -139,7 +139,10 @@ impl Backend {
             .query_async::<String>(&mut ping_connection)
             .await
             .map_err(error)?;
-        Ok(Self::Live { client, connection })
+        Ok(Self::Live {
+            client: Box::new(client),
+            connection,
+        })
     }
 
     pub async fn scan(
@@ -374,10 +377,10 @@ impl Backend {
             Self::Demo(values) => {
                 let mut values = values.lock().map_err(error)?;
                 purge_expired(&mut values);
-                if let Some(current) = values.get(&original.key) {
-                    if !current.data.equivalent(&original.data) {
-                        return Err(conflict());
-                    }
+                if let Some(current) = values.get(&original.key)
+                    && !current.data.equivalent(&original.data)
+                {
+                    return Err(conflict());
                 }
                 values.remove(&original.key);
                 Ok(())
@@ -612,7 +615,8 @@ async fn load_live(connection: &mut MultiplexedConnection, key: &str) -> Result<
             let mut values = BTreeMap::new();
             let mut cursor = 0u64;
             loop {
-                let (next, pairs): (u64, Vec<(Vec<u8>, Vec<u8>)>) = redis::cmd("HSCAN")
+                type RawHashPage = (u64, Vec<(Vec<u8>, Vec<u8>)>);
+                let (next, pairs): RawHashPage = redis::cmd("HSCAN")
                     .arg(key)
                     .arg(cursor)
                     .arg("COUNT")

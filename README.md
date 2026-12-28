@@ -4,9 +4,11 @@ Rust와 Iced로 만든 **Windows 데스크톱 앱**입니다. React, HTML, WebVi
 
 ## 설치해서 사용하기
 
-[Windows 설치 파일 다운로드](https://raw.githubusercontent.com/gyu951124-git/Redis-manager/main/downloads/RedisManager-0.1.0-setup-x64.exe)
+[Windows 설치 파일 다운로드 · 0.1.1](https://raw.githubusercontent.com/gyu951124-git/Redis-manager/main/downloads/RedisManager-0.1.1-setup-x64.exe)
 
-내려받은 `RedisManager-0.1.0-setup-x64.exe`를 더블클릭하고 한국어 설치 안내를 따라가세요. 설치 후 시작 메뉴의 **Redis Manager** 또는 바탕 화면 아이콘에서 실행합니다. PowerShell이나 Rust 개발 도구는 필요하지 않습니다.
+내려받은 `RedisManager-0.1.1-setup-x64.exe`를 더블클릭하고 한국어 설치 안내를 따라가세요. 기존 사용자는 실행 중인 앱을 종료한 뒤 새 설치 파일을 실행하면 됩니다. 설치 후 시작 메뉴의 **Redis Manager** 또는 바탕 화면 아이콘에서 실행합니다. PowerShell이나 Rust 개발 도구는 필요하지 않습니다.
+
+0.1.1에서는 연결 추가 창의 입력란을 누르면 화면이 검게 덮이는 문제를 수정했습니다. 작은 창에서는 대화상자 본문만 스크롤하고 저장·연결 버튼은 유지합니다. [재현 원인과 설치본 검증 결과](docs/qa/0.1.1.md)를 확인할 수 있습니다.
 
 현재 사용자 계정에 설치하며 기본 경로는 `%LOCALAPPDATA%\Programs\Redis Manager`입니다. Windows 설정의 **앱 > 설치된 앱**에서 제거할 수 있습니다. 제거 후에도 사용자가 저장한 연결 설정과 자격 증명은 유지됩니다.
 
@@ -126,4 +128,4 @@ Hash/List/Set/Sorted Set은 편집 가능한 범위 내의 **전체 컬렉션을
 - `src/model.rs`: 자료형, 편집 검증, TTL 처리
 - `src/storage.rs`: 설정 파일과 Windows 자격 증명
 
-설정 위치는 Windows 사용자별 `%APPDATA%\Personal\RedisManager\config\settings.json`에 해당하며, 실제 위치는 `directories`의 Windows 경로 규칙을 따릅니다.
+설정 위치는 Windows 사용자별 `%APPDATA%\Personal\RedisManager\config\settings.json`에 해당하며, 실제 위치는 `directories`의 Windows 경로 규칙을 따릅니다. 테스트용으로 `REDIS_MANAGER_CONFIG_DIR`을 지정하면 해당 폴더의 `settings.json`을 사용합니다. 비밀번호를 저장하는 Windows 자격 증명의 식별자는 별도로 유지됩니다.

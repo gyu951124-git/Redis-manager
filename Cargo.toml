@@ -1,6 +1,6 @@
 [package]
 name = "redis-manager"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A native Redis desktop workspace built with Rust and Iced"
 license = "MIT"
@@ -18,6 +18,9 @@ shell-words = "1"
 [build-dependencies]
 resvg = { version = "0.45", default-features = false }
 winresource = "0.1"
+
+[dev-dependencies]
+tiny-skia = "0.11"
 
 [profile.release]
 opt-level = 3

@@ -11,6 +11,9 @@ pub struct Settings {
 }
 
 fn settings_path() -> Result<PathBuf, String> {
+    if let Some(directory) = std::env::var_os("REDIS_MANAGER_CONFIG_DIR") {
+        return Ok(PathBuf::from(directory).join("settings.json"));
+    }
     let dirs = ProjectDirs::from("com", "Personal", "RedisManager")
         .ok_or("Windows 사용자 설정 폴더를 찾을 수 없습니다.")?;
     Ok(dirs.config_dir().join("settings.json"))

@@ -7,6 +7,9 @@ mod storage;
 mod style;
 mod ui;
 
+#[cfg(test)]
+mod render_tests;
+
 fn main() -> iced::Result {
     let icon = iced::window::icon::from_rgba(
         include_bytes!(concat!(env!("OUT_DIR"), "/redis-manager.rgba")).to_vec(),
@@ -18,10 +21,10 @@ fn main() -> iced::Result {
         .title("Redis Manager")
         .theme(style::theme())
         .default_font(iced::Font::with_name("Malgun Gothic"))
-        .window_size((1440.0, 940.0))
         .window(iced::window::Settings {
             icon: Some(icon),
-            min_size: Some(iced::Size::new(1080.0, 720.0)),
+            size: iced::Size::new(1200.0, 780.0),
+            min_size: Some(iced::Size::new(900.0, 540.0)),
             ..Default::default()
         })
         .subscription(app::App::subscription)

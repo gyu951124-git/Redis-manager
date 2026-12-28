@@ -6,8 +6,8 @@ use crate::{
 use iced::{
     Alignment, Border, Color, Element, Fill, Font, Length,
     widget::{
-        self, button, checkbox, column, container, opaque, pane_grid, pick_list, row, rule,
-        scrollable, space, stack, text, text_editor, text_input, toggler, tooltip,
+        self, button, checkbox, column, container, opaque, pane_grid, pick_list, responsive, row,
+        rule, scrollable, space, stack, text, text_editor, text_input, toggler, tooltip,
     },
 };
 
@@ -130,16 +130,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .into();
     if let Some(modal) = &app.modal {
-        let overlay = opaque(
-            container(modal_view(app, modal))
+        let overlay = opaque(responsive(move |size| {
+            container(modal_view(app, modal, size))
                 .center_x(Fill)
                 .center_y(Fill)
-                .padding(24)
+                .padding(16)
                 .style(|_| container::Style {
                     background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.65).into()),
                     ..Default::default()
-                }),
-        );
+                })
+                .into()
+        }));
         stack![base, overlay].into()
     } else {
         base
@@ -1138,7 +1139,7 @@ fn form_input<'a>(
     .into()
 }
 
-fn modal_view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
+fn modal_view<'a>(app: &'a App, modal: &'a Modal, viewport: iced::Size) -> Element<'a, Message> {
     let (title, body, buttons): (String, Element<'a, Message>, Element<'a, Message>) = match modal {
         Modal::Connection(draft) => {
             let fields = column![
@@ -1489,23 +1490,19 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
             )
         }
     };
-    let mut content = column![
-        row![
-            strong(title, 20.0),
-            space::horizontal(),
-            icon_button(
-                Icon::Close,
-                "닫기",
-                (!app.connecting).then_some(Message::ModalClose)
-            )
-        ]
-        .align_y(Alignment::Center),
-        line(),
-        body
+    let header = row![
+        strong(title, 20.0),
+        space::horizontal(),
+        icon_button(
+            Icon::Close,
+            "닫기",
+            (!app.connecting).then_some(Message::ModalClose)
+        )
     ]
-    .spacing(20);
+    .align_y(Alignment::Center);
+    let mut scroll_content = column![body].spacing(12).width(Fill);
     if let Some(error) = &app.modal_error {
-        content = content.push(text(error).size(12).color(
+        scroll_content = scroll_content.push(text(error).size(12).color(
             if error.starts_with("연결 테스트 성공") {
                 style::ACCENT
             } else {
@@ -1513,7 +1510,13 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
             },
         ));
     }
-    content = content.push(line()).push(
+    // The header and actions remain visible; only the form scrolls on small/high-DPI screens.
+    let form_height = (viewport.height - 214.0).max(80.0);
+    let content = column![
+        header,
+        line(),
+        container(scrollable(scroll_content).height(iced::Shrink)).max_height(form_height),
+        line(),
         row![
             button(text("취소").size(13))
                 .padding([10, 16])
@@ -1523,11 +1526,48 @@ fn modal_view<'a>(app: &'a App, modal: &'a Modal) -> Element<'a, Message> {
         ]
         .spacing(10)
         .align_y(Alignment::Center),
-    );
+    ]
+    .spacing(16);
     container(content)
-        .padding(26)
-        .width(680)
-        .max_width(850)
+        .padding(20)
+        .width((viewport.width - 32.0).clamp(0.0, 680.0))
+        .max_height((viewport.height - 32.0).max(0.0))
         .style(style::modal)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::{layout::Limits, widget::Tree};
+
+    #[test]
+    fn connection_actions_stay_inside_small_windows_with_long_errors() {
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::OpenConnection(None));
+        app.modal_error = Some("연결하지 못했습니다. 호스트와 포트를 확인해주세요. ".repeat(30));
+        let modal = app.modal.as_ref().unwrap();
+        let renderer = iced::Renderer::new(Font::with_name("Malgun Gothic"), iced::Pixels(14.0));
+        for height in [480.0, 540.0, 600.0, 720.0, 900.0] {
+            let viewport = iced::Size::new(900.0, height);
+            let mut widget = modal_view(&app, modal, viewport);
+            let mut tree = Tree::new(&widget);
+            let node = widget.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(iced::Size::ZERO, viewport),
+            );
+            let column = &node.children()[0];
+            let actions = column.children().last().unwrap();
+            let actions_bottom = column.bounds().y + actions.bounds().y + actions.size().height;
+            assert!(
+                node.size().height <= height - 32.0 + 0.5,
+                "dialog overflows {height}px viewport"
+            );
+            assert!(
+                actions_bottom <= node.size().height - 20.0 + 0.5,
+                "connection actions are clipped at {height}px"
+            );
+        }
+    }
 }
