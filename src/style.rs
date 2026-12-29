@@ -16,6 +16,9 @@ pub const ACCENT: Color = Color::from_rgb8(94, 226, 179);
 pub const SELECTED: Color = Color::from_rgb8(37, 66, 56);
 pub const DANGER: Color = Color::from_rgb8(247, 126, 137);
 pub const AMBER: Color = Color::from_rgb8(234, 190, 99);
+pub const UI_FONT: iced::Font = iced::Font::with_name("Malgun Gothic");
+pub const DATA_FONT: iced::Font = UI_FONT;
+pub const DATA_TEXT_SIZE: f32 = 14.0;
 
 pub fn theme() -> Theme {
     Theme::custom(

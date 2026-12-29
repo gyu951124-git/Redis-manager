@@ -17,7 +17,7 @@ fn muted<'a>(value: impl Into<String>) -> widget::Text<'a> {
 fn strong<'a>(value: impl Into<String>, size: f32) -> widget::Text<'a> {
     text(value.into()).size(size).font(Font {
         weight: iced::font::Weight::Semibold,
-        ..Font::with_name("Malgun Gothic")
+        ..style::UI_FONT
     })
 }
 fn line<'a>() -> Element<'a, Message> {
@@ -175,6 +175,25 @@ fn toolbar(app: &App) -> Element<'_, Message> {
             })
             .size(14)
             .color(style::MUTED),
+            tooltip(
+                text(
+                    app.profile
+                        .as_ref()
+                        .map(|profile| format!("({})", clip(&profile.host, 26)))
+                        .unwrap_or_default()
+                )
+                .font(style::UI_FONT)
+                .size(11)
+                .color(style::MUTED),
+                text(
+                    app.profile
+                        .as_ref()
+                        .map(|profile| format!("연결 호스트: {}", profile.host))
+                        .unwrap_or_default()
+                )
+                .size(12),
+                tooltip::Position::Bottom,
+            ),
             space::horizontal(),
             text("●").size(11).color(color),
             text(state).size(12).color(style::MUTED),
@@ -392,19 +411,7 @@ fn connections(app: &App) -> Element<'_, Message> {
         );
     }
     let body = column![servers, line(), saved, line(), recent].spacing(20);
-    let add = button(
-        row![
-            style::icon(Icon::Plus, style::TEXT, 17.0),
-            text("연결 추가").size(13)
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding(12)
-    .width(Fill)
-    .on_press_maybe((!app.working).then_some(Message::OpenConnection(None)))
-    .style(|_, s| style::button(Button::Secondary, s));
-    container(column![scrollable(body).height(Fill), add].spacing(16))
+    container(scrollable(body).height(Fill))
         .padding([14, 14])
         .width(Fill)
         .height(Fill)
@@ -760,17 +767,28 @@ fn editor(app: &App) -> Element<'_, Message> {
         ),
         ViewMode::Diff => comparison(tab),
         ViewMode::Json => text_editor(&tab.content)
-            .font(Font::MONOSPACE)
-            .size(14)
+            .font(style::DATA_FONT)
+            .size(style::DATA_TEXT_SIZE)
+            .line_height(1.6)
             .height(Fill)
             .padding(18)
             .on_action(Message::Editor)
             .style(style::editor)
-            .highlight("json", iced::highlighter::Theme::Base16Ocean)
+            .highlight_with::<iced::highlighter::Highlighter>(
+                iced::highlighter::Settings {
+                    token: "json".into(),
+                    theme: iced::highlighter::Theme::Base16Ocean,
+                },
+                |highlight, _| iced::advanced::text::highlighter::Format {
+                    color: highlight.color(),
+                    font: None,
+                },
+            )
             .into(),
         ViewMode::Raw => text_editor(&tab.content)
-            .font(Font::MONOSPACE)
-            .size(14)
+            .font(style::DATA_FONT)
+            .size(style::DATA_TEXT_SIZE)
+            .line_height(1.6)
             .height(Fill)
             .padding(18)
             .on_action(Message::Editor)
@@ -933,12 +951,17 @@ fn table_view<'a>(tab: &EditorTab, read_only: bool) -> Element<'a, Message> {
     {
         let mut cells = row![
             text(clip(&left, 80))
-                .size(12)
-                .font(Font::MONOSPACE)
-                .color(style::MUTED)
+                .size(style::DATA_TEXT_SIZE)
+                .font(style::DATA_FONT)
+                .shaping(text::Shaping::Advanced)
+                .line_height(1.5)
+                .color(style::TEXT)
                 .width(Length::FillPortion(1)),
             text(clip(&right, 180))
-                .size(12)
+                .size(style::DATA_TEXT_SIZE)
+                .font(style::DATA_FONT)
+                .shaping(text::Shaping::Advanced)
+                .line_height(1.5)
                 .width(Length::FillPortion(3))
         ]
         .spacing(16)

@@ -21,7 +21,7 @@ fn main() -> iced::Result {
     iced::application(app::App::new, app::App::update, app::App::view)
         .title("Redis Manager")
         .theme(style::theme())
-        .default_font(iced::Font::with_name("Malgun Gothic"))
+        .default_font(style::UI_FONT)
         .window(iced::window::Settings {
             icon: Some(icon),
             size: iced::Size::new(1200.0, 780.0),
